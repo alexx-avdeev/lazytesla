@@ -13,7 +13,10 @@ pub use charge_limit::{
 };
 pub use client::{needs_partner_registration, FleetClient};
 pub use commands::{
-    is_actively_charging, ChargeAction, ClimateAction, LockAction, WindowAction,
+    charge_session_complete_message, is_actively_charging, is_already_set_reason,
+    is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
+    parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
+    WindowAction,
 };
 pub use details::VehicleDetails;
 pub use temperature::{
@@ -22,5 +25,7 @@ pub use temperature::{
     temp_adjust_step,
     validate_celsius, CelsiusBounds, MAX_TEMP_CELSIUS, MIN_TEMP_CELSIUS,
 };
-pub use service::{FleetApi, VehicleRefreshResult};
+pub use service::{
+    ChargeCommandReport, ChargeCommandResult, ChargeResumeTiming, FleetApi, VehicleRefreshResult,
+};
 pub use vehicles::Vehicle;

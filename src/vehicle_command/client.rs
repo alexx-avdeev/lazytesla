@@ -320,12 +320,13 @@ impl VehicleCommandClient {
             }
         };
 
-        match response_kind {
-            ResponseKind::CarServer => self.parse_car_server_response(&response_payload)?,
-            ResponseKind::Vcsec => self.parse_vcsec_response(&response_payload)?,
-        }
+        let outcome = match response_kind {
+            ResponseKind::CarServer => self.parse_car_server_response(&response_payload),
+            ResponseKind::Vcsec => self.parse_vcsec_response(&response_payload),
+        };
+        // The session counter advanced even if the car declined the command.
         self.persist_signer(vin, domain)?;
-        Ok(())
+        outcome
     }
 
     async fn handshake(&mut self, vin: &str, access_token: &str, domain: Domain) -> Result<()> {
@@ -453,9 +454,7 @@ fn parse_car_server_response_bytes(payload: &[u8]) -> Result<()> {
             })
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "unspecified error".into());
-        return Err(VehicleCommandError::VehicleFault(format!(
-            "car could not execute command: {reason}"
-        )));
+        return Err(VehicleCommandError::CommandRejected(reason));
     }
 
     Ok(())
@@ -514,7 +513,9 @@ mod tests {
         .encode_to_vec();
 
         let err = parse_car_server_response_bytes(&payload).expect_err("error status");
-        assert!(err.to_string().contains("hvac rejected"));
+        // Car-level rejections must not be retried, so they are not `VehicleFault`s.
+        assert!(matches!(&err, VehicleCommandError::CommandRejected(reason) if reason == "hvac rejected"));
+        assert_eq!(err.to_string(), "car could not execute command: hvac rejected");
     }
 
     #[test]

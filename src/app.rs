@@ -7,10 +7,13 @@ use crate::api::{
     clamp_charge_limit,
     clamp_setting_display,
     format_temp,
+    is_actively_charging,
     parse_charge_limit,
     parse_display_temperature,
     round_celsius_for_api,
     ChargeAction,
+    ChargeAlreadyActive,
+    ChargeCommandResult,
     ClimateAction,
     FleetApi,
     LockAction,
@@ -436,11 +439,9 @@ impl App {
 
         let vehicle = self.selected_vehicle()?;
         let access_token = self.tokens.as_ref()?.access_token.clone();
-        let charging_state = self
-            .selected_vehicle_details()
-            .and_then(|details| details.charging_state.as_deref());
+        let details = self.selected_vehicle_details();
+        let charging_state = details.and_then(|d| d.charging_state.as_deref());
         let action = ChargeAction::from_charging_state(charging_state);
-
         Some(ChargeCommandRequest {
             config: self.config.clone(),
             access_token,
@@ -457,16 +458,68 @@ impl App {
         };
     }
 
-    pub fn apply_charge_command(&mut self, vin: &str, result: Result<ChargeAction>) {
+    pub fn apply_charge_command_status(&mut self, message: String) {
+        self.status_message = message;
+    }
+
+    /// `charge_limit_left_at` is set when restarting a complete charge session changed the
+    /// charge limit and could not restore it; the cache must then show the real limit.
+    pub fn apply_charge_command(
+        &mut self,
+        vin: &str,
+        result: Result<ChargeCommandFinish>,
+        charge_limit_left_at: Option<u8>,
+    ) {
         self.end_async_command();
+        if let Some(percent) = charge_limit_left_at {
+            if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
+                details.charge_limit_soc = Some(percent);
+            }
+            let _ = self.save_cached_vehicles();
+        }
         match result {
-            Ok(action) => {
+            Ok(ChargeCommandFinish::Started) => {
                 if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.charging_state = Some(action.resulting_charging_state().into());
+                    details.charging_state =
+                        Some(ChargeAction::Start.resulting_charging_state().into());
                 }
-                self.status_message = match action {
-                    ChargeAction::Start => "Charging started".into(),
-                    ChargeAction::Stop => "Charging stopped".into(),
+                self.status_message = "Charging started".into();
+                let _ = self.save_cached_vehicles();
+            }
+            Ok(ChargeCommandFinish::Stopped) => {
+                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
+                    details.charging_state =
+                        Some(ChargeAction::Stop.resulting_charging_state().into());
+                }
+                self.status_message = "Charging stopped".into();
+                let _ = self.save_cached_vehicles();
+            }
+            Ok(ChargeCommandFinish::Verified {
+                kind,
+                is_charging,
+                details,
+            }) => {
+                if let Some(details) = details {
+                    self.vehicle_details_cache.insert(vin.to_string(), details);
+                } else if let Some(cached) = self.vehicle_details_cache.get_mut(vin) {
+                    if is_charging {
+                        cached.charging_state =
+                            Some(ChargeAction::Start.resulting_charging_state().into());
+                    }
+                }
+                self.status_message = match (kind, is_charging) {
+                    (ChargeAlreadyActive::Requested, true) => {
+                        "Charge was already requested; vehicle is charging".into()
+                    }
+                    (ChargeAlreadyActive::Requested, false) => {
+                        "Charge was already requested, but vehicle is not charging yet".into()
+                    }
+                    (ChargeAlreadyActive::Charging, true) => {
+                        "Vehicle is charging".into()
+                    }
+                    (ChargeAlreadyActive::Charging, false) => {
+                        "Vehicle reported already charging, but state is not charging yet".into()
+                    }
                 };
                 let _ = self.save_cached_vehicles();
             }
@@ -1019,24 +1072,93 @@ pub struct ChargeCommandRequest {
     pub action: ChargeAction,
 }
 
+/// Seconds to wait after "already requested/charging" before re-fetching vehicle data.
+const CHARGE_VERIFY_DELAY_SECS: u64 = 2;
+
 #[derive(Debug)]
-pub struct ChargeCommandOutcome {
-    pub vin: String,
-    pub result: Result<ChargeAction>,
+pub enum ChargeCommandOutcome {
+    /// Intermediate status while the async charge flow is still running.
+    Status { message: String },
+    Finished {
+        vin: String,
+        result: Result<ChargeCommandFinish>,
+        /// Charge limit the car was left at when the restart workaround could not restore it.
+        charge_limit_left_at: Option<u8>,
+    },
 }
 
-pub async fn send_charge_command(request: ChargeCommandRequest) -> ChargeCommandOutcome {
+#[derive(Debug)]
+pub enum ChargeCommandFinish {
+    Started,
+    Stopped,
+    /// Vehicle said charge was already active/requested; we waited and re-fetched details.
+    Verified {
+        kind: ChargeAlreadyActive,
+        is_charging: bool,
+        details: Option<VehicleDetails>,
+    },
+}
+
+pub async fn send_charge_command(
+    request: ChargeCommandRequest,
+    tx: tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
+) {
     let vin = request.vin.clone();
-    let action = request.action;
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_charge_command(&request.vin, action, &request.access_token)
-            .await
-            .map(|()| action),
+    let (result, charge_limit_left_at) = run_charge_command(request, &tx).await;
+    let _ = tx.send(ChargeCommandOutcome::Finished {
+        vin,
+        result,
+        charge_limit_left_at,
+    });
+}
+
+async fn run_charge_command(
+    request: ChargeCommandRequest,
+    tx: &tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
+) -> (Result<ChargeCommandFinish>, Option<u8>) {
+    let mut api = match FleetApi::from_config(&request.config) {
+        Ok(api) => api,
+        Err(err) => return (Err(err), None),
+    };
+    let send_status = |message: String| {
+        let _ = tx.send(ChargeCommandOutcome::Status { message });
+    };
+    let report = api
+        .send_charge_command(
+            &request.vin,
+            request.action,
+            &request.access_token,
+            &send_status,
+        )
+        .await;
+    let charge_limit_left_at = report.charge_limit_left_at;
+
+    let finish = match report.result {
         Err(err) => Err(err),
+        Ok(ChargeCommandResult::Started) => Ok(ChargeCommandFinish::Started),
+        Ok(ChargeCommandResult::Stopped) => Ok(ChargeCommandFinish::Stopped),
+        Ok(ChargeCommandResult::AlreadyActive(kind)) => {
+            send_status(kind.status_message().into());
+            tokio::time::sleep(std::time::Duration::from_secs(CHARGE_VERIFY_DELAY_SECS)).await;
+
+            let details = api
+                .fetch_vehicle_details(&request.vin, &request.access_token)
+                .await
+                .ok();
+            let is_charging = details
+                .as_ref()
+                .map(|d| is_actively_charging(d.charging_state.as_deref()))
+                .unwrap_or(false);
+
+            Ok(ChargeCommandFinish::Verified {
+                kind,
+                is_charging,
+                details,
+            })
+        }
     };
 
-    ChargeCommandOutcome { vin, result }
+    (finish, charge_limit_left_at)
 }
 
 #[cfg(test)]
@@ -1566,6 +1688,34 @@ mod tests {
 
         let request = app.charge_toggle_request().expect("request");
         assert_eq!(request.action, ChargeAction::Stop);
+    }
+
+    #[test]
+    fn failed_limit_restore_updates_cached_limit_and_reports_it() {
+        let mut app = test_app();
+        let vin = "5YJSA11111111111";
+        let mut details: VehicleDetails = serde_json::from_value(serde_json::json!({
+            "vin": vin,
+            "display_name": "Car 1",
+            "state": "online",
+            "in_service": false,
+            "fetched_at": Utc::now(),
+        }))
+        .expect("details");
+        details.charge_limit_soc = Some(80);
+        app.vehicle_details_cache.insert(vin.into(), details);
+
+        app.apply_charge_command(
+            vin,
+            Err(AppError::Api("charge limit was left at 81%".into())),
+            Some(81),
+        );
+
+        assert_eq!(
+            app.vehicle_details_cache.get(vin).unwrap().charge_limit_soc,
+            Some(81)
+        );
+        assert!(app.status_message.contains("left at 81%"));
     }
 
     #[test]

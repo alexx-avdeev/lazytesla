@@ -323,6 +323,8 @@ fn format_command_http_error(err: reqwest::Error, via_proxy: bool) -> AppError {
 fn map_command_error(message: String, proxy_configured: bool) -> AppError {
     if !proxy_configured && needs_vehicle_command_protocol(&message) {
         AppError::Config(Config::command_proxy_help())
+    } else if crate::api::is_charge_session_complete_reason(&message) {
+        AppError::Api(crate::api::charge_session_complete_message())
     } else {
         AppError::Api(message)
     }

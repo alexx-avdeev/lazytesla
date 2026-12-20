@@ -95,6 +95,88 @@ pub fn is_actively_charging(charging_state: Option<&str>) -> bool {
     })
 }
 
+pub fn is_charge_complete_state(charging_state: Option<&str>) -> bool {
+    charging_state.is_some_and(|state| state.eq_ignore_ascii_case("Complete"))
+}
+
+/// Vehicle rejected `charge_start` because this plug session is already complete.
+///
+/// Tesla often returns reason `complete` even when battery is below the charge limit
+/// (e.g. after reaching the limit earlier, or after a small SOC drop while still plugged in).
+pub fn is_charge_session_complete_reason(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    // Raw vehicle reason, VCP/HTTP wrappers, and our humanized status text.
+    lower == "complete"
+        || lower.ends_with(": complete")
+        || lower.ends_with("reason: complete")
+        || lower.contains("could not execute command: complete")
+        || lower.contains("charge complete for this plug session")
+}
+
+pub fn charge_session_complete_message() -> String {
+    "charge complete for this plug session — raise the limit (b) or unplug/replug, then try again"
+        .into()
+}
+
+/// `set_charge_limit` rejected because the limit already has the requested value.
+pub fn is_already_set_reason(message: &str) -> bool {
+    vehicle_reason_is(message, "already_set")
+}
+
+/// Why `charge_start` was redundant — charging already underway or already requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeAlreadyActive {
+    /// Vehicle reason `is_charging`.
+    Charging,
+    /// Vehicle reason `requested` (charge enable already requested).
+    Requested,
+}
+
+impl ChargeAlreadyActive {
+    pub fn status_message(self) -> &'static str {
+        match self {
+            Self::Charging => "Vehicle is already charging; verifying...",
+            Self::Requested => "Charging is already requested; verifying...",
+        }
+    }
+}
+
+/// `charge_start` rejected because charging is already active or already requested.
+///
+/// Common after a limit nudge: raising the limit often starts (or queues) charging, so a
+/// follow-up `charge_start` returns `is_charging` or `requested`.
+pub fn parse_charge_already_active(message: &str) -> Option<ChargeAlreadyActive> {
+    if vehicle_reason_is(message, "is_charging")
+        || message.to_ascii_lowercase().contains("already charging")
+    {
+        Some(ChargeAlreadyActive::Charging)
+    } else if vehicle_reason_is(message, "requested") {
+        Some(ChargeAlreadyActive::Requested)
+    } else {
+        None
+    }
+}
+
+/// Match a short vehicle `result_reason` whether alone or embedded in our error wrappers.
+fn vehicle_reason_is(message: &str, reason: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let reason = reason.to_ascii_lowercase();
+    lower == reason
+        || lower.ends_with(&format!(": {reason}"))
+        || lower.ends_with(&format!("reason: {reason}"))
+        || lower.contains(&format!("could not execute command: {reason}"))
+}
+
+/// Temporary limit used to clear Tesla's "Complete" plug-session state.
+/// Nudge +1, or -1 when already at the vehicle's maximum limit.
+pub fn nudge_charge_limit_percent(percent: u8, max: u8) -> u8 {
+    if percent >= max {
+        percent.saturating_sub(1)
+    } else {
+        percent + 1
+    }
+}
+
 /// Fleet `window_control` command: vent (crack open) or close all windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAction {
@@ -131,7 +213,11 @@ impl WindowAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_actively_charging, ChargeAction, ClimateAction, LockAction, WindowAction};
+    use super::{
+        is_actively_charging, is_already_set_reason, is_charge_complete_state,
+        is_charge_session_complete_reason, nudge_charge_limit_percent, parse_charge_already_active,
+        ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction, WindowAction,
+    };
 
     #[test]
     fn from_locked_locks_when_unlocked_or_unknown() {
@@ -183,5 +269,66 @@ mod tests {
             ChargeAction::Start
         );
         assert_eq!(ChargeAction::from_charging_state(None), ChargeAction::Start);
+    }
+
+    #[test]
+    fn detects_charge_session_complete_reason() {
+        assert!(is_charge_session_complete_reason("complete"));
+        assert!(is_charge_session_complete_reason(
+            "car could not execute command: complete"
+        ));
+        assert!(is_charge_session_complete_reason(
+            "API error: car could not execute command: complete"
+        ));
+        assert!(!is_charge_session_complete_reason("hvac rejected"));
+        assert!(!is_charge_session_complete_reason("incomplete data"));
+    }
+
+    #[test]
+    fn nudge_charge_limit_plus_one_except_at_100() {
+        assert_eq!(nudge_charge_limit_percent(80, 100), 81);
+        assert_eq!(nudge_charge_limit_percent(99, 100), 100);
+        assert_eq!(nudge_charge_limit_percent(100, 100), 99);
+        assert_eq!(nudge_charge_limit_percent(90, 90), 89);
+    }
+
+    #[test]
+    fn detects_already_set_reason() {
+        assert!(is_already_set_reason("already_set"));
+        assert!(is_already_set_reason(
+            "API error: car could not execute command: already_set"
+        ));
+        assert!(!is_already_set_reason("complete"));
+    }
+
+    #[test]
+    fn detects_complete_charging_state() {
+        assert!(is_charge_complete_state(Some("Complete")));
+        assert!(is_charge_complete_state(Some("complete")));
+        assert!(!is_charge_complete_state(Some("Stopped")));
+        assert!(!is_charge_complete_state(None));
+    }
+
+    #[test]
+    fn detects_already_charging_reason() {
+        assert_eq!(
+            parse_charge_already_active("is_charging"),
+            Some(ChargeAlreadyActive::Charging)
+        );
+        assert_eq!(
+            parse_charge_already_active("car could not execute command: is_charging"),
+            Some(ChargeAlreadyActive::Charging)
+        );
+        assert_eq!(
+            parse_charge_already_active("requested"),
+            Some(ChargeAlreadyActive::Requested)
+        );
+        assert_eq!(
+            parse_charge_already_active("API error: car could not execute command: requested"),
+            Some(ChargeAlreadyActive::Requested)
+        );
+        assert_eq!(parse_charge_already_active("complete"), None);
+        assert_eq!(parse_charge_already_active("not_charging"), None);
+        assert_eq!(parse_charge_already_active("not_requested"), None);
     }
 }

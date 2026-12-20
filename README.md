@@ -11,6 +11,7 @@ A terminal UI for managing your Tesla via the [Tesla Fleet API](https://develope
 - Charge limit setting (% SOC)
 - Window vent/close toggle
 - Start/stop charging (Alt+C; also listed in the `?` help palette)
+  - If the car refuses to start because the plug session is already `Complete` (battery drained below the limit while plugged in), the charge limit is moved by 1% and restored to restart the session
 - Help palette (`?`) listing all hotkeys with ↑/↓ + Enter to run
 - Lock/unlock toggle (native VCP via VCSEC or optional HTTP proxy)
 - Masked VIN display

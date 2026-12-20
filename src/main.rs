@@ -119,7 +119,18 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
         }
 
         if let Ok(outcome) = charge_rx.try_recv() {
-            app.apply_charge_command(&outcome.vin, outcome.result);
+            match outcome {
+                lazytesla::app::ChargeCommandOutcome::Status { message } => {
+                    app.apply_charge_command_status(message);
+                }
+                lazytesla::app::ChargeCommandOutcome::Finished {
+                    vin,
+                    result,
+                    charge_limit_left_at,
+                } => {
+                    app.apply_charge_command(&vin, result, charge_limit_left_at);
+                }
+            }
         }
 
         if event::poll(Duration::from_millis(100))? {
@@ -428,8 +439,7 @@ fn request_charge_toggle(
     app.begin_charge_command(request.action);
 
     tokio::spawn(async move {
-        let outcome = send_charge_command(request).await;
-        let _ = charge_tx.send(outcome);
+        send_charge_command(request, charge_tx).await;
     });
 }
 
