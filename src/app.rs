@@ -7,13 +7,11 @@ use crate::api::{
     clamp_charge_limit,
     clamp_setting_display,
     format_temp,
-    is_actively_charging,
     parse_charge_limit,
     parse_display_temperature,
     round_celsius_for_api,
     ChargeAction,
     ChargeAlreadyActive,
-    ChargeCommandResult,
     ClimateAction,
     FleetApi,
     LockAction,
@@ -25,6 +23,7 @@ use crate::api::{
 use crate::help_menu::{HelpEntry, HomeCommand, HELP_ENTRIES};
 use crate::auth::oauth::{OAuthClient, TokenSet};
 use crate::auth::store::{StoredTokens, TokenStore};
+use crate::command::{CommandEvent, CommandOutcome, CommandRequest, CommandSuccess, VehicleCommand};
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::store::{StoredVehicleCache, VehicleStore};
@@ -318,213 +317,194 @@ impl App {
         })
     }
 
-    pub fn climate_toggle_request(&self) -> Option<ClimateCommandRequest> {
+    /// Build a request to run `command` on the selected vehicle.
+    fn command_request(&self, command: VehicleCommand) -> Option<CommandRequest> {
         let vehicle = self.selected_vehicle()?;
         let access_token = self.tokens.as_ref()?.access_token.clone();
+
+        Some(CommandRequest {
+            config: self.config.clone(),
+            access_token,
+            vin: vehicle.vin.clone(),
+            command,
+        })
+    }
+
+    pub fn climate_toggle_request(&self) -> Option<CommandRequest> {
         let climate_on = self
             .selected_vehicle_details()
             .and_then(|details| details.climate_on);
-        let action = ClimateAction::from_climate_on(climate_on);
-
-        Some(ClimateCommandRequest {
-            config: self.config.clone(),
-            access_token,
-            vin: vehicle.vin.clone(),
-            action,
-        })
+        self.command_request(VehicleCommand::Climate(ClimateAction::from_climate_on(
+            climate_on,
+        )))
     }
 
-    pub fn begin_climate_command(&mut self, action: ClimateAction) {
-        self.begin_async_command();
-        self.status_message = match action {
-            ClimateAction::Start => "Turning climate on...".into(),
-            ClimateAction::Stop => "Turning climate off...".into(),
-        };
-    }
-
-    pub fn apply_climate_command(&mut self, vin: &str, result: Result<ClimateAction>) {
-        self.end_async_command();
-        match result {
-            Ok(action) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.climate_on = Some(action.climate_on());
-                }
-                self.status_message = match action {
-                    ClimateAction::Start => "Climate turned on".into(),
-                    ClimateAction::Stop => "Climate turned off".into(),
-                };
-                let _ = self.save_cached_vehicles();
-            }
-            Err(err) => {
-                self.status_message = err.to_string();
-            }
-        }
-    }
-
-    pub fn lock_toggle_request(&self) -> Option<LockCommandRequest> {
-        let vehicle = self.selected_vehicle()?;
-        let access_token = self.tokens.as_ref()?.access_token.clone();
+    pub fn lock_toggle_request(&self) -> Option<CommandRequest> {
         let locked = self
             .selected_vehicle_details()
             .and_then(|details| details.locked);
-        let action = LockAction::from_locked(locked);
-
-        Some(LockCommandRequest {
-            config: self.config.clone(),
-            access_token,
-            vin: vehicle.vin.clone(),
-            action,
-        })
+        self.command_request(VehicleCommand::Lock(LockAction::from_locked(locked)))
     }
 
-    pub fn begin_lock_command(&mut self, action: LockAction) {
-        self.begin_async_command();
-        self.status_message = match action {
-            LockAction::Lock => "Locking vehicle...".into(),
-            LockAction::Unlock => "Unlocking vehicle...".into(),
-        };
-    }
-
-    pub fn window_toggle_request(&self) -> Option<WindowCommandRequest> {
+    pub fn window_toggle_request(&self) -> Option<CommandRequest> {
         if self.is_modal_open() {
             return None;
         }
 
-        let vehicle = self.selected_vehicle()?;
-        let access_token = self.tokens.as_ref()?.access_token.clone();
         let windows_open = self
             .selected_vehicle_details()
             .and_then(|details| details.any_window_open());
-        let action = WindowAction::from_windows_open(windows_open);
-
-        Some(WindowCommandRequest {
-            config: self.config.clone(),
-            access_token,
-            vin: vehicle.vin.clone(),
-            action,
-        })
+        self.command_request(VehicleCommand::Window(WindowAction::from_windows_open(
+            windows_open,
+        )))
     }
 
-    pub fn begin_window_command(&mut self, action: WindowAction) {
-        self.begin_async_command();
-        self.status_message = match action {
-            WindowAction::Vent => "Venting windows...".into(),
-            WindowAction::Close => "Closing windows...".into(),
-        };
-    }
-
-    pub fn apply_window_command(&mut self, vin: &str, result: Result<WindowAction>) {
-        self.end_async_command();
-        match result {
-            Ok(action) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.set_windows_open_state(action.windows_open());
-                }
-                self.status_message = match action {
-                    WindowAction::Vent => "Windows vented".into(),
-                    WindowAction::Close => "Windows closed".into(),
-                };
-                let _ = self.save_cached_vehicles();
-            }
-            Err(err) => {
-                self.status_message = err.to_string();
-            }
-        }
-    }
-
-    pub fn charge_toggle_request(&self) -> Option<ChargeCommandRequest> {
+    pub fn charge_toggle_request(&self) -> Option<CommandRequest> {
         if self.is_modal_open() {
             return None;
         }
 
-        let vehicle = self.selected_vehicle()?;
-        let access_token = self.tokens.as_ref()?.access_token.clone();
-        let details = self.selected_vehicle_details();
-        let charging_state = details.and_then(|d| d.charging_state.as_deref());
-        let action = ChargeAction::from_charging_state(charging_state);
-        Some(ChargeCommandRequest {
-            config: self.config.clone(),
-            access_token,
-            vin: vehicle.vin.clone(),
-            action,
-        })
+        let charging_state = self
+            .selected_vehicle_details()
+            .and_then(|details| details.charging_state.as_deref());
+        self.command_request(VehicleCommand::Charge(ChargeAction::from_charging_state(
+            charging_state,
+        )))
     }
 
-    pub fn begin_charge_command(&mut self, action: ChargeAction) {
+    /// Mark `command` as running: show the spinner and its pending status.
+    pub fn begin_command(&mut self, command: &VehicleCommand) {
         self.begin_async_command();
-        self.status_message = match action {
-            ChargeAction::Start => "Starting charge...".into(),
-            ChargeAction::Stop => "Stopping charge...".into(),
-        };
+        self.status_message = command.pending_message();
     }
 
-    pub fn apply_charge_command_status(&mut self, message: String) {
-        self.status_message = message;
+    pub fn apply_command_event(&mut self, event: CommandEvent) {
+        match event {
+            CommandEvent::Status { message } => self.status_message = message,
+            CommandEvent::Finished(outcome) => self.apply_command_outcome(outcome),
+        }
     }
 
-    /// `charge_limit_left_at` is set when restarting a complete charge session changed the
-    /// charge limit and could not restore it; the cache must then show the real limit.
-    pub fn apply_charge_command(
-        &mut self,
-        vin: &str,
-        result: Result<ChargeCommandFinish>,
-        charge_limit_left_at: Option<u8>,
-    ) {
+    pub fn apply_command_outcome(&mut self, outcome: CommandOutcome) {
         self.end_async_command();
-        if let Some(percent) = charge_limit_left_at {
+        let vin = outcome.vin.as_str();
+
+        if let Some(percent) = outcome.charge_limit_left_at {
             if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
                 details.charge_limit_soc = Some(percent);
             }
             let _ = self.save_cached_vehicles();
         }
-        match result {
-            Ok(ChargeCommandFinish::Started) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.charging_state =
-                        Some(ChargeAction::Start.resulting_charging_state().into());
-                }
-                self.status_message = "Charging started".into();
-                let _ = self.save_cached_vehicles();
-            }
-            Ok(ChargeCommandFinish::Stopped) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.charging_state =
-                        Some(ChargeAction::Stop.resulting_charging_state().into());
-                }
-                self.status_message = "Charging stopped".into();
-                let _ = self.save_cached_vehicles();
-            }
-            Ok(ChargeCommandFinish::Verified {
-                kind,
-                is_charging,
-                details,
-            }) => {
-                if let Some(details) = details {
-                    self.vehicle_details_cache.insert(vin.to_string(), details);
-                } else if let Some(cached) = self.vehicle_details_cache.get_mut(vin) {
-                    if is_charging {
-                        cached.charging_state =
-                            Some(ChargeAction::Start.resulting_charging_state().into());
-                    }
-                }
-                self.status_message = match (kind, is_charging) {
-                    (ChargeAlreadyActive::Requested, true) => {
-                        "Charge was already requested; vehicle is charging".into()
-                    }
-                    (ChargeAlreadyActive::Requested, false) => {
-                        "Charge was already requested, but vehicle is not charging yet".into()
-                    }
-                    (ChargeAlreadyActive::Charging, true) => {
-                        "Vehicle is charging".into()
-                    }
-                    (ChargeAlreadyActive::Charging, false) => {
-                        "Vehicle reported already charging, but state is not charging yet".into()
-                    }
-                };
+
+        match outcome.result {
+            Ok(success) => {
+                self.status_message = self.apply_command_success(vin, outcome.command, success);
                 let _ = self.save_cached_vehicles();
             }
             Err(err) => {
                 self.status_message = err.to_string();
+            }
+        }
+    }
+
+    /// Update the cached details for a command that succeeded; returns the status line.
+    fn apply_command_success(
+        &mut self,
+        vin: &str,
+        command: VehicleCommand,
+        success: CommandSuccess,
+    ) -> String {
+        if let CommandSuccess::ChargeVerified {
+            kind,
+            is_charging,
+            details,
+        } = success
+        {
+            match details {
+                Some(details) => {
+                    self.vehicle_details_cache.insert(vin.to_string(), *details);
+                }
+                None if is_charging => {
+                    if let Some(cached) = self.vehicle_details_cache.get_mut(vin) {
+                        cached.charging_state =
+                            Some(ChargeAction::Start.resulting_charging_state().into());
+                    }
+                }
+                None => {}
+            }
+            return match (kind, is_charging) {
+                (ChargeAlreadyActive::Requested, true) => {
+                    "Charge was already requested; vehicle is charging"
+                }
+                (ChargeAlreadyActive::Requested, false) => {
+                    "Charge was already requested, but vehicle is not charging yet"
+                }
+                (ChargeAlreadyActive::Charging, true) => "Vehicle is charging",
+                (ChargeAlreadyActive::Charging, false) => {
+                    "Vehicle reported already charging, but state is not charging yet"
+                }
+            }
+            .into();
+        }
+
+        let mut cached = self.vehicle_details_cache.get_mut(vin);
+        match command {
+            VehicleCommand::Climate(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.climate_on = Some(action.climate_on());
+                }
+                match action {
+                    ClimateAction::Start => "Climate turned on".into(),
+                    ClimateAction::Stop => "Climate turned off".into(),
+                }
+            }
+            VehicleCommand::Lock(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.locked = Some(action.locked());
+                }
+                match action {
+                    LockAction::Lock => "Vehicle locked".into(),
+                    LockAction::Unlock => "Vehicle unlocked".into(),
+                }
+            }
+            VehicleCommand::Window(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.set_windows_open_state(action.windows_open());
+                }
+                match action {
+                    WindowAction::Vent => "Windows vented".into(),
+                    WindowAction::Close => "Windows closed".into(),
+                }
+            }
+            VehicleCommand::Charge(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.charging_state = Some(action.resulting_charging_state().into());
+                }
+                match action {
+                    ChargeAction::Start => "Charging started".into(),
+                    ChargeAction::Stop => "Charging stopped".into(),
+                }
+            }
+            VehicleCommand::SetClimateTemp {
+                display_temp,
+                temperature_unit,
+                ..
+            } => {
+                if let Some(details) = cached.as_mut() {
+                    details.driver_temp_setting = Some(display_temp);
+                    details.passenger_temp_setting = Some(display_temp);
+                }
+                format!(
+                    "Climate target set to {}°{}",
+                    format_temp(display_temp),
+                    temperature_unit
+                )
+            }
+            VehicleCommand::SetChargeLimit { percent } => {
+                if let Some(details) = cached.as_mut() {
+                    details.charge_limit_soc = Some(percent);
+                }
+                format!("Charge limit set to {percent}%")
             }
         }
     }
@@ -673,7 +653,7 @@ impl App {
         self.status_message.clear();
     }
 
-    pub fn submit_temp_input(&mut self) -> Option<SetClimateTempRequest> {
+    pub fn submit_temp_input(&mut self) -> Option<CommandRequest> {
         let buffer = self.temp_input.take()?;
         let vin = self.selected_vehicle()?.vin.clone();
         let details = self.selected_vehicle_details()?.clone();
@@ -693,42 +673,20 @@ impl App {
         let display_temp = celsius_to_setting_display(celsius, gui_units);
         let temperature_unit = details.display_temperature_unit().to_string();
 
-        self.begin_async_command();
-        self.status_message = format!(
-            "Setting climate to {}°{temperature_unit}...",
-            format_temp(display_temp),
-        );
-
-        Some(SetClimateTempRequest {
-            config: self.config.clone(),
-            access_token,
-            vin,
+        let command = VehicleCommand::SetClimateTemp {
             driver_celsius: celsius,
             passenger_celsius: celsius,
             display_temp,
             temperature_unit,
-        })
-    }
+        };
+        self.begin_command(&command);
 
-    pub fn apply_set_climate_temp(&mut self, vin: &str, result: Result<SetClimateTempOutcome>) {
-        self.end_async_command();
-        match result {
-            Ok(outcome) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.driver_temp_setting = Some(outcome.display_temp);
-                    details.passenger_temp_setting = Some(outcome.display_temp);
-                }
-                self.status_message = format!(
-                    "Climate target set to {}°{}",
-                    format_temp(outcome.display_temp),
-                    outcome.temperature_unit
-                );
-                let _ = self.save_cached_vehicles();
-            }
-            Err(err) => {
-                self.status_message = err.to_string();
-            }
-        }
+        Some(CommandRequest {
+            config: self.config.clone(),
+            access_token,
+            vin,
+            command,
+        })
     }
 
     pub fn cancel_charge_limit_input(&mut self) {
@@ -773,7 +731,7 @@ impl App {
         self.status_message.clear();
     }
 
-    pub fn submit_charge_limit_input(&mut self) -> Option<SetChargeLimitRequest> {
+    pub fn submit_charge_limit_input(&mut self) -> Option<CommandRequest> {
         let buffer = self.charge_limit_input.take()?;
         let vin = self.selected_vehicle()?.vin.clone();
         let details = self.selected_vehicle_details()?.clone();
@@ -794,50 +752,15 @@ impl App {
             return None;
         }
 
-        self.begin_async_command();
-        self.status_message = format!("Setting charge limit to {percent}%...");
+        let command = VehicleCommand::SetChargeLimit { percent };
+        self.begin_command(&command);
 
-        Some(SetChargeLimitRequest {
+        Some(CommandRequest {
             config: self.config.clone(),
             access_token,
             vin,
-            percent,
+            command,
         })
-    }
-
-    pub fn apply_set_charge_limit(&mut self, vin: &str, result: Result<SetChargeLimitOutcome>) {
-        self.end_async_command();
-        match result {
-            Ok(outcome) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.charge_limit_soc = Some(outcome.percent);
-                }
-                self.status_message = format!("Charge limit set to {}%", outcome.percent);
-                let _ = self.save_cached_vehicles();
-            }
-            Err(err) => {
-                self.status_message = err.to_string();
-            }
-        }
-    }
-
-    pub fn apply_lock_command(&mut self, vin: &str, result: Result<LockAction>) {
-        self.end_async_command();
-        match result {
-            Ok(action) => {
-                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
-                    details.locked = Some(action.locked());
-                }
-                self.status_message = match action {
-                    LockAction::Lock => "Vehicle locked".into(),
-                    LockAction::Unlock => "Vehicle unlocked".into(),
-                };
-                let _ = self.save_cached_vehicles();
-            }
-            Err(err) => {
-                self.status_message = err.to_string();
-            }
-        }
     }
 
     pub fn select_previous_vehicle(&mut self) {
@@ -895,270 +818,6 @@ pub async fn refresh_vehicles(request: VehicleLoadRequest) -> Result<VehicleRefr
     let api = FleetApi::from_config(&request.config)?;
     api.refresh_vehicles(&request.config, &request.access_token)
         .await
-}
-
-#[derive(Debug, Clone)]
-pub struct ClimateCommandRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub action: ClimateAction,
-}
-
-#[derive(Debug)]
-pub struct ClimateCommandOutcome {
-    pub vin: String,
-    pub result: Result<ClimateAction>,
-}
-
-pub async fn send_climate_command(request: ClimateCommandRequest) -> ClimateCommandOutcome {
-    let vin = request.vin.clone();
-    let action = request.action;
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_climate_command(&request.vin, action, &request.access_token)
-            .await
-            .map(|()| action),
-        Err(err) => Err(err),
-    };
-
-    ClimateCommandOutcome { vin, result }
-}
-
-#[derive(Debug, Clone)]
-pub struct LockCommandRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub action: LockAction,
-}
-
-#[derive(Debug)]
-pub struct LockCommandOutcome {
-    pub vin: String,
-    pub result: Result<LockAction>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SetClimateTempRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub driver_celsius: f64,
-    pub passenger_celsius: f64,
-    pub display_temp: f64,
-    pub temperature_unit: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct SetClimateTempOutcome {
-    pub display_temp: f64,
-    pub temperature_unit: String,
-}
-
-#[derive(Debug)]
-pub struct SetClimateTempCommandOutcome {
-    pub vin: String,
-    pub result: Result<SetClimateTempOutcome>,
-}
-
-pub async fn send_set_climate_temp_command(
-    request: SetClimateTempRequest,
-) -> SetClimateTempCommandOutcome {
-    let vin = request.vin.clone();
-    let display_temp = request.display_temp;
-    let temperature_unit = request.temperature_unit.clone();
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_climate_temp_command(
-                &request.vin,
-                request.driver_celsius,
-                request.passenger_celsius,
-                &request.access_token,
-            )
-            .await
-            .map(|()| SetClimateTempOutcome {
-                display_temp,
-                temperature_unit,
-            }),
-        Err(err) => Err(err),
-    };
-
-    SetClimateTempCommandOutcome { vin, result }
-}
-
-#[derive(Debug, Clone)]
-pub struct SetChargeLimitRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub percent: u8,
-}
-
-#[derive(Debug, Clone)]
-pub struct SetChargeLimitOutcome {
-    pub percent: u8,
-}
-
-#[derive(Debug)]
-pub struct SetChargeLimitCommandOutcome {
-    pub vin: String,
-    pub result: Result<SetChargeLimitOutcome>,
-}
-
-pub async fn send_set_charge_limit_command(
-    request: SetChargeLimitRequest,
-) -> SetChargeLimitCommandOutcome {
-    let vin = request.vin.clone();
-    let percent = request.percent;
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_charge_limit_command(&request.vin, percent, &request.access_token)
-            .await
-            .map(|()| SetChargeLimitOutcome { percent }),
-        Err(err) => Err(err),
-    };
-
-    SetChargeLimitCommandOutcome { vin, result }
-}
-
-pub async fn send_lock_command(request: LockCommandRequest) -> LockCommandOutcome {
-    let vin = request.vin.clone();
-    let action = request.action;
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_lock_command(&request.vin, action, &request.access_token)
-            .await
-            .map(|()| action),
-        Err(err) => Err(err),
-    };
-
-    LockCommandOutcome { vin, result }
-}
-
-#[derive(Debug, Clone)]
-pub struct WindowCommandRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub action: WindowAction,
-}
-
-#[derive(Debug)]
-pub struct WindowCommandOutcome {
-    pub vin: String,
-    pub result: Result<WindowAction>,
-}
-
-pub async fn send_window_command(request: WindowCommandRequest) -> WindowCommandOutcome {
-    let vin = request.vin.clone();
-    let action = request.action;
-    let result = match FleetApi::from_config(&request.config) {
-        Ok(mut api) => api
-            .send_window_command(&request.vin, action, &request.access_token)
-            .await
-            .map(|()| action),
-        Err(err) => Err(err),
-    };
-
-    WindowCommandOutcome { vin, result }
-}
-
-#[derive(Debug, Clone)]
-pub struct ChargeCommandRequest {
-    pub config: Config,
-    pub access_token: String,
-    pub vin: String,
-    pub action: ChargeAction,
-}
-
-/// Seconds to wait after "already requested/charging" before re-fetching vehicle data.
-const CHARGE_VERIFY_DELAY_SECS: u64 = 2;
-
-#[derive(Debug)]
-pub enum ChargeCommandOutcome {
-    /// Intermediate status while the async charge flow is still running.
-    Status { message: String },
-    Finished {
-        vin: String,
-        result: Result<ChargeCommandFinish>,
-        /// Charge limit the car was left at when the restart workaround could not restore it.
-        charge_limit_left_at: Option<u8>,
-    },
-}
-
-#[derive(Debug)]
-pub enum ChargeCommandFinish {
-    Started,
-    Stopped,
-    /// Vehicle said charge was already active/requested; we waited and re-fetched details.
-    Verified {
-        kind: ChargeAlreadyActive,
-        is_charging: bool,
-        details: Option<VehicleDetails>,
-    },
-}
-
-pub async fn send_charge_command(
-    request: ChargeCommandRequest,
-    tx: tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
-) {
-    let vin = request.vin.clone();
-    let (result, charge_limit_left_at) = run_charge_command(request, &tx).await;
-    let _ = tx.send(ChargeCommandOutcome::Finished {
-        vin,
-        result,
-        charge_limit_left_at,
-    });
-}
-
-async fn run_charge_command(
-    request: ChargeCommandRequest,
-    tx: &tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
-) -> (Result<ChargeCommandFinish>, Option<u8>) {
-    let mut api = match FleetApi::from_config(&request.config) {
-        Ok(api) => api,
-        Err(err) => return (Err(err), None),
-    };
-    let send_status = |message: String| {
-        let _ = tx.send(ChargeCommandOutcome::Status { message });
-    };
-    let report = api
-        .send_charge_command(
-            &request.vin,
-            request.action,
-            &request.access_token,
-            &send_status,
-        )
-        .await;
-    let charge_limit_left_at = report.charge_limit_left_at;
-
-    let finish = match report.result {
-        Err(err) => Err(err),
-        Ok(ChargeCommandResult::Started) => Ok(ChargeCommandFinish::Started),
-        Ok(ChargeCommandResult::Stopped) => Ok(ChargeCommandFinish::Stopped),
-        Ok(ChargeCommandResult::AlreadyActive(kind)) => {
-            send_status(kind.status_message().into());
-            tokio::time::sleep(std::time::Duration::from_secs(CHARGE_VERIFY_DELAY_SECS)).await;
-
-            let details = api
-                .fetch_vehicle_details(&request.vin, &request.access_token)
-                .await
-                .ok();
-            let is_charging = details
-                .as_ref()
-                .map(|d| is_actively_charging(d.charging_state.as_deref()))
-                .unwrap_or(false);
-
-            Ok(ChargeCommandFinish::Verified {
-                kind,
-                is_charging,
-                details,
-            })
-        }
-    };
-
-    (finish, charge_limit_left_at)
 }
 
 #[cfg(test)]
@@ -1321,7 +980,7 @@ mod tests {
     #[test]
     fn begin_climate_command_shows_spinner() {
         let mut app = test_app();
-        app.begin_climate_command(ClimateAction::Start);
+        app.begin_command(&VehicleCommand::Climate(ClimateAction::Start));
 
         assert!(app.shows_spinner());
         assert_eq!(app.status_message, "Turning climate on...");
@@ -1330,8 +989,12 @@ mod tests {
     #[test]
     fn apply_climate_command_hides_spinner() {
         let mut app = test_app();
-        app.begin_climate_command(ClimateAction::Start);
-        app.apply_climate_command("5YJSA11111111111", Ok(ClimateAction::Start));
+        app.begin_command(&VehicleCommand::Climate(ClimateAction::Start));
+        app.apply_command_outcome(CommandOutcome::new(
+            "5YJSA11111111111",
+            VehicleCommand::Climate(ClimateAction::Start),
+            Ok(CommandSuccess::Done),
+        ));
 
         assert!(!app.shows_spinner());
     }
@@ -1339,7 +1002,7 @@ mod tests {
     #[test]
     fn begin_lock_command_shows_spinner() {
         let mut app = test_app();
-        app.begin_lock_command(LockAction::Lock);
+        app.begin_command(&VehicleCommand::Lock(LockAction::Lock));
 
         assert!(app.shows_spinner());
         assert_eq!(app.status_message, "Locking vehicle...");
@@ -1384,7 +1047,7 @@ mod tests {
 
         let request = app.climate_toggle_request().expect("request should exist");
 
-        assert_eq!(request.action, ClimateAction::Start);
+        assert_eq!(request.command, VehicleCommand::Climate(ClimateAction::Start));
         assert_eq!(request.vin, "5YJSA11111111111");
     }
 
@@ -1427,7 +1090,7 @@ mod tests {
 
         let request = app.climate_toggle_request().expect("request should exist");
 
-        assert_eq!(request.action, ClimateAction::Stop);
+        assert_eq!(request.command, VehicleCommand::Climate(ClimateAction::Stop));
     }
 
     #[test]
@@ -1469,7 +1132,7 @@ mod tests {
 
         let request = app.lock_toggle_request().expect("request should exist");
 
-        assert_eq!(request.action, LockAction::Lock);
+        assert_eq!(request.command, VehicleCommand::Lock(LockAction::Lock));
         assert_eq!(request.vin, "5YJSA11111111111");
     }
 
@@ -1512,7 +1175,7 @@ mod tests {
 
         let request = app.lock_toggle_request().expect("request should exist");
 
-        assert_eq!(request.action, LockAction::Unlock);
+        assert_eq!(request.command, VehicleCommand::Lock(LockAction::Unlock));
     }
 
     #[test]
@@ -1552,7 +1215,11 @@ mod tests {
             },
         );
 
-        app.apply_lock_command("5YJSA11111111111", Ok(LockAction::Lock));
+        app.apply_command_outcome(CommandOutcome::new(
+            "5YJSA11111111111",
+            VehicleCommand::Lock(LockAction::Lock),
+            Ok(CommandSuccess::Done),
+        ));
 
         assert_eq!(
             app.vehicle_details_cache
@@ -1602,7 +1269,7 @@ mod tests {
         );
 
         let request = app.window_toggle_request().expect("request");
-        assert_eq!(request.action, WindowAction::Vent);
+        assert_eq!(request.command, VehicleCommand::Window(WindowAction::Vent));
     }
 
     #[test]
@@ -1642,7 +1309,11 @@ mod tests {
             },
         );
 
-        app.apply_window_command("5YJSA11111111111", Ok(WindowAction::Vent));
+        app.apply_command_outcome(CommandOutcome::new(
+            "5YJSA11111111111",
+            VehicleCommand::Window(WindowAction::Vent),
+            Ok(CommandSuccess::Done),
+        ));
 
         let details = app.vehicle_details_cache.get("5YJSA11111111111").unwrap();
         assert_eq!(details.any_window_open(), Some(true));
@@ -1687,7 +1358,7 @@ mod tests {
         );
 
         let request = app.charge_toggle_request().expect("request");
-        assert_eq!(request.action, ChargeAction::Stop);
+        assert_eq!(request.command, VehicleCommand::Charge(ChargeAction::Stop));
     }
 
     #[test]
@@ -1705,11 +1376,12 @@ mod tests {
         details.charge_limit_soc = Some(80);
         app.vehicle_details_cache.insert(vin.into(), details);
 
-        app.apply_charge_command(
-            vin,
-            Err(AppError::Api("charge limit was left at 81%".into())),
-            Some(81),
-        );
+        app.apply_command_outcome(CommandOutcome {
+            vin: vin.into(),
+            command: VehicleCommand::Charge(ChargeAction::Start),
+            result: Err(AppError::Api("charge limit was left at 81%".into())),
+            charge_limit_left_at: Some(81),
+        });
 
         assert_eq!(
             app.vehicle_details_cache.get(vin).unwrap().charge_limit_soc,
@@ -1813,9 +1485,15 @@ mod tests {
 
         let request = app.submit_temp_input().expect("request");
 
-        assert!((request.driver_celsius - 22.0).abs() < f64::EPSILON);
-        assert_eq!(request.display_temp, 72.0);
-        assert_eq!(request.temperature_unit, "F");
+        assert_eq!(
+            request.command,
+            VehicleCommand::SetClimateTemp {
+                driver_celsius: 22.0,
+                passenger_celsius: 22.0,
+                display_temp: 72.0,
+                temperature_unit: "F".into(),
+            }
+        );
         assert!(app.shows_spinner());
     }
 
@@ -2116,10 +1794,11 @@ mod tests {
             },
         );
 
-        app.apply_set_charge_limit(
+        app.apply_command_outcome(CommandOutcome::new(
             "5YJSA11111111111",
-            Ok(SetChargeLimitOutcome { percent: 70 }),
-        );
+            VehicleCommand::SetChargeLimit { percent: 70 },
+            Ok(CommandSuccess::Done),
+        ));
 
         assert_eq!(
             app.vehicle_details_cache["5YJSA11111111111"].charge_limit_soc,
@@ -2165,13 +1844,16 @@ mod tests {
             },
         );
 
-        app.apply_set_climate_temp(
+        app.apply_command_outcome(CommandOutcome::new(
             "5YJSA11111111111",
-            Ok(SetClimateTempOutcome {
+            VehicleCommand::SetClimateTemp {
+                driver_celsius: 22.0,
+                passenger_celsius: 22.0,
                 display_temp: 72.0,
                 temperature_unit: "F".into(),
-            }),
-        );
+            },
+            Ok(CommandSuccess::Done),
+        ));
 
         let details = app
             .vehicle_details_cache
@@ -2219,7 +1901,11 @@ mod tests {
             },
         );
 
-        app.apply_climate_command("5YJSA11111111111", Ok(ClimateAction::Start));
+        app.apply_command_outcome(CommandOutcome::new(
+            "5YJSA11111111111",
+            VehicleCommand::Climate(ClimateAction::Start),
+            Ok(CommandSuccess::Done),
+        ));
 
         assert_eq!(
             app.vehicle_details_cache
