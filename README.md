@@ -10,6 +10,9 @@ A terminal UI for managing your Tesla via the [Tesla Fleet API](https://develope
 - Climate on/off toggle and target temperature setting (native Vehicle Command Protocol or optional HTTP proxy)
 - Charge limit setting (% SOC)
 - Window vent/close toggle
+- Start/stop charging (Alt+C; also listed in the `?` help palette)
+  - If the car refuses to start because the plug session is already `Complete` (battery drained below the limit while plugged in), the charge limit is moved by 1% and restored to restart the session
+- Help palette (`?`) listing all hotkeys with ↑/↓ + Enter to run
 - Lock/unlock toggle (native VCP via VCSEC or optional HTTP proxy)
 - Masked VIN display
 - Optional Fleet API debug logging to a local file
@@ -97,11 +100,13 @@ Tokens are stored at:
 | `↓` / `j` | Next vehicle |
 | `r` | Refresh vehicle list and details |
 | `c` | Toggle climate on/off (selected vehicle) |
+| `Alt+c` | Start or stop charging (selected vehicle; not shown in footer) |
 | `t` | Set target AC temperature (uses vehicle display units: °F or °C) |
 | `b` | Set charge limit (% SOC) |
 | `+` / `-` / `↑` / `↓` | Adjust value while editing temp or charge limit |
 | `u` | Toggle lock/unlock (selected vehicle) |
 | `w` | Toggle windows vent/close (selected vehicle) |
+| `?` | Open help palette (↑/↓ move, Enter run, Esc close) |
 | `l` | Log out |
 | `q` | Quit |
 

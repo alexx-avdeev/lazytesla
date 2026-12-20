@@ -7,9 +7,13 @@ use crate::api::{
     clamp_charge_limit,
     clamp_setting_display,
     format_temp,
+    is_actively_charging,
     parse_charge_limit,
     parse_display_temperature,
     round_celsius_for_api,
+    ChargeAction,
+    ChargeAlreadyActive,
+    ChargeCommandResult,
     ClimateAction,
     FleetApi,
     LockAction,
@@ -18,6 +22,7 @@ use crate::api::{
     VehicleRefreshResult,
     WindowAction,
 };
+use crate::help_menu::{HelpEntry, HomeCommand, HELP_ENTRIES};
 use crate::auth::oauth::{OAuthClient, TokenSet};
 use crate::auth::store::{StoredTokens, TokenStore};
 use crate::config::Config;
@@ -63,6 +68,8 @@ pub struct App {
     pub refresh_spinner_frame: usize,
     pub temp_input: Option<String>,
     pub charge_limit_input: Option<String>,
+    /// Selected index in the `?` help modal; `None` when closed.
+    pub help_selection: Option<usize>,
     pending_commands: u32,
     config: Config,
     oauth: OAuthClient,
@@ -90,6 +97,7 @@ impl App {
             refresh_spinner_frame: 0,
             temp_input: None,
             charge_limit_input: None,
+            help_selection: None,
             pending_commands: 0,
             config,
             oauth,
@@ -424,6 +432,103 @@ impl App {
         }
     }
 
+    pub fn charge_toggle_request(&self) -> Option<ChargeCommandRequest> {
+        if self.is_modal_open() {
+            return None;
+        }
+
+        let vehicle = self.selected_vehicle()?;
+        let access_token = self.tokens.as_ref()?.access_token.clone();
+        let details = self.selected_vehicle_details();
+        let charging_state = details.and_then(|d| d.charging_state.as_deref());
+        let action = ChargeAction::from_charging_state(charging_state);
+        Some(ChargeCommandRequest {
+            config: self.config.clone(),
+            access_token,
+            vin: vehicle.vin.clone(),
+            action,
+        })
+    }
+
+    pub fn begin_charge_command(&mut self, action: ChargeAction) {
+        self.begin_async_command();
+        self.status_message = match action {
+            ChargeAction::Start => "Starting charge...".into(),
+            ChargeAction::Stop => "Stopping charge...".into(),
+        };
+    }
+
+    pub fn apply_charge_command_status(&mut self, message: String) {
+        self.status_message = message;
+    }
+
+    /// `charge_limit_left_at` is set when restarting a complete charge session changed the
+    /// charge limit and could not restore it; the cache must then show the real limit.
+    pub fn apply_charge_command(
+        &mut self,
+        vin: &str,
+        result: Result<ChargeCommandFinish>,
+        charge_limit_left_at: Option<u8>,
+    ) {
+        self.end_async_command();
+        if let Some(percent) = charge_limit_left_at {
+            if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
+                details.charge_limit_soc = Some(percent);
+            }
+            let _ = self.save_cached_vehicles();
+        }
+        match result {
+            Ok(ChargeCommandFinish::Started) => {
+                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
+                    details.charging_state =
+                        Some(ChargeAction::Start.resulting_charging_state().into());
+                }
+                self.status_message = "Charging started".into();
+                let _ = self.save_cached_vehicles();
+            }
+            Ok(ChargeCommandFinish::Stopped) => {
+                if let Some(details) = self.vehicle_details_cache.get_mut(vin) {
+                    details.charging_state =
+                        Some(ChargeAction::Stop.resulting_charging_state().into());
+                }
+                self.status_message = "Charging stopped".into();
+                let _ = self.save_cached_vehicles();
+            }
+            Ok(ChargeCommandFinish::Verified {
+                kind,
+                is_charging,
+                details,
+            }) => {
+                if let Some(details) = details {
+                    self.vehicle_details_cache.insert(vin.to_string(), details);
+                } else if let Some(cached) = self.vehicle_details_cache.get_mut(vin) {
+                    if is_charging {
+                        cached.charging_state =
+                            Some(ChargeAction::Start.resulting_charging_state().into());
+                    }
+                }
+                self.status_message = match (kind, is_charging) {
+                    (ChargeAlreadyActive::Requested, true) => {
+                        "Charge was already requested; vehicle is charging".into()
+                    }
+                    (ChargeAlreadyActive::Requested, false) => {
+                        "Charge was already requested, but vehicle is not charging yet".into()
+                    }
+                    (ChargeAlreadyActive::Charging, true) => {
+                        "Vehicle is charging".into()
+                    }
+                    (ChargeAlreadyActive::Charging, false) => {
+                        "Vehicle reported already charging, but state is not charging yet".into()
+                    }
+                };
+                let _ = self.save_cached_vehicles();
+            }
+            Err(err) => {
+                self.status_message = err.to_string();
+            }
+        }
+    }
+
     pub fn is_editing_temp(&self) -> bool {
         self.temp_input.is_some()
     }
@@ -432,8 +537,51 @@ impl App {
         self.charge_limit_input.is_some()
     }
 
+    pub fn is_help_open(&self) -> bool {
+        self.help_selection.is_some()
+    }
+
     pub fn is_modal_open(&self) -> bool {
-        self.is_editing_temp() || self.is_editing_charge_limit()
+        self.is_editing_temp() || self.is_editing_charge_limit() || self.is_help_open()
+    }
+
+    pub fn open_help(&mut self) {
+        if self.is_modal_open() {
+            return;
+        }
+        self.help_selection = Some(0);
+        self.status_message.clear();
+    }
+
+    pub fn close_help(&mut self) {
+        self.help_selection = None;
+        self.status_message = "Help closed".into();
+    }
+
+    pub fn help_move_selection(&mut self, delta: i32) {
+        let Some(selected) = self.help_selection.as_mut() else {
+            return;
+        };
+        let len = HELP_ENTRIES.len() as i32;
+        if len == 0 {
+            return;
+        }
+        let next = (*selected as i32 + delta).rem_euclid(len);
+        *selected = next as usize;
+    }
+
+    pub fn help_entries(&self) -> &'static [HelpEntry] {
+        HELP_ENTRIES
+    }
+
+    pub fn help_selected_index(&self) -> Option<usize> {
+        self.help_selection
+    }
+
+    /// Closes help and returns the selected command to run.
+    pub fn confirm_help_selection(&mut self) -> Option<HomeCommand> {
+        let index = self.help_selection.take()?;
+        HELP_ENTRIES.get(index).map(|entry| entry.command)
     }
 
     pub fn begin_temp_input(&mut self) {
@@ -916,6 +1064,103 @@ pub async fn send_window_command(request: WindowCommandRequest) -> WindowCommand
     WindowCommandOutcome { vin, result }
 }
 
+#[derive(Debug, Clone)]
+pub struct ChargeCommandRequest {
+    pub config: Config,
+    pub access_token: String,
+    pub vin: String,
+    pub action: ChargeAction,
+}
+
+/// Seconds to wait after "already requested/charging" before re-fetching vehicle data.
+const CHARGE_VERIFY_DELAY_SECS: u64 = 2;
+
+#[derive(Debug)]
+pub enum ChargeCommandOutcome {
+    /// Intermediate status while the async charge flow is still running.
+    Status { message: String },
+    Finished {
+        vin: String,
+        result: Result<ChargeCommandFinish>,
+        /// Charge limit the car was left at when the restart workaround could not restore it.
+        charge_limit_left_at: Option<u8>,
+    },
+}
+
+#[derive(Debug)]
+pub enum ChargeCommandFinish {
+    Started,
+    Stopped,
+    /// Vehicle said charge was already active/requested; we waited and re-fetched details.
+    Verified {
+        kind: ChargeAlreadyActive,
+        is_charging: bool,
+        details: Option<VehicleDetails>,
+    },
+}
+
+pub async fn send_charge_command(
+    request: ChargeCommandRequest,
+    tx: tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
+) {
+    let vin = request.vin.clone();
+    let (result, charge_limit_left_at) = run_charge_command(request, &tx).await;
+    let _ = tx.send(ChargeCommandOutcome::Finished {
+        vin,
+        result,
+        charge_limit_left_at,
+    });
+}
+
+async fn run_charge_command(
+    request: ChargeCommandRequest,
+    tx: &tokio::sync::mpsc::UnboundedSender<ChargeCommandOutcome>,
+) -> (Result<ChargeCommandFinish>, Option<u8>) {
+    let mut api = match FleetApi::from_config(&request.config) {
+        Ok(api) => api,
+        Err(err) => return (Err(err), None),
+    };
+    let send_status = |message: String| {
+        let _ = tx.send(ChargeCommandOutcome::Status { message });
+    };
+    let report = api
+        .send_charge_command(
+            &request.vin,
+            request.action,
+            &request.access_token,
+            &send_status,
+        )
+        .await;
+    let charge_limit_left_at = report.charge_limit_left_at;
+
+    let finish = match report.result {
+        Err(err) => Err(err),
+        Ok(ChargeCommandResult::Started) => Ok(ChargeCommandFinish::Started),
+        Ok(ChargeCommandResult::Stopped) => Ok(ChargeCommandFinish::Stopped),
+        Ok(ChargeCommandResult::AlreadyActive(kind)) => {
+            send_status(kind.status_message().into());
+            tokio::time::sleep(std::time::Duration::from_secs(CHARGE_VERIFY_DELAY_SECS)).await;
+
+            let details = api
+                .fetch_vehicle_details(&request.vin, &request.access_token)
+                .await
+                .ok();
+            let is_charging = details
+                .as_ref()
+                .map(|d| is_actively_charging(d.charging_state.as_deref()))
+                .unwrap_or(false);
+
+            Ok(ChargeCommandFinish::Verified {
+                kind,
+                is_charging,
+                details,
+            })
+        }
+    };
+
+    (finish, charge_limit_left_at)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::api::Vehicle;
@@ -974,6 +1219,7 @@ mod tests {
             refresh_spinner_frame: 0,
             temp_input: None,
             charge_limit_input: None,
+            help_selection: None,
             pending_commands: 0,
             config: test_config(),
             oauth: OAuthClient::new(test_config()),
@@ -997,6 +1243,7 @@ mod tests {
             battery_level: Some(80),
             charging_state: Some("Complete".into()),
             battery_range: Some(250.0),
+            charge_rate: None,
             charge_limit_soc: Some(90),
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1112,6 +1359,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1154,6 +1402,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1195,6 +1444,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1237,6 +1487,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1278,6 +1529,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1326,6 +1578,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
                 charge_limit_soc_min: None,
                 charge_limit_soc_max: None,
@@ -1366,6 +1619,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
                 charge_limit_soc_min: None,
                 charge_limit_soc_max: None,
@@ -1396,6 +1650,86 @@ mod tests {
     }
 
     #[test]
+    fn charge_toggle_request_stops_when_charging() {
+        let mut app = test_app();
+        let fetched_at = Utc::now();
+        app.vehicle_details_cache.insert(
+            "5YJSA11111111111".into(),
+            VehicleDetails {
+                vin: "5YJSA11111111111".into(),
+                display_name: "Car 1".into(),
+                state: "online".into(),
+                in_service: false,
+                battery_level: Some(40),
+                charging_state: Some("Charging".into()),
+                battery_range: None,
+            charge_rate: None,
+                charge_limit_soc: Some(80),
+                charge_limit_soc_min: None,
+                charge_limit_soc_max: None,
+                locked: None,
+                fd_window: None,
+                fp_window: None,
+                rd_window: None,
+                rp_window: None,
+                odometer: None,
+                car_version: None,
+                inside_temp: None,
+                outside_temp: None,
+                climate_on: None,
+                driver_temp_setting: None,
+                passenger_temp_setting: None,
+                min_avail_temp_celsius: None,
+                max_avail_temp_celsius: None,
+                temperature_units: None,
+                fetched_at,
+            },
+        );
+
+        let request = app.charge_toggle_request().expect("request");
+        assert_eq!(request.action, ChargeAction::Stop);
+    }
+
+    #[test]
+    fn failed_limit_restore_updates_cached_limit_and_reports_it() {
+        let mut app = test_app();
+        let vin = "5YJSA11111111111";
+        let mut details: VehicleDetails = serde_json::from_value(serde_json::json!({
+            "vin": vin,
+            "display_name": "Car 1",
+            "state": "online",
+            "in_service": false,
+            "fetched_at": Utc::now(),
+        }))
+        .expect("details");
+        details.charge_limit_soc = Some(80);
+        app.vehicle_details_cache.insert(vin.into(), details);
+
+        app.apply_charge_command(
+            vin,
+            Err(AppError::Api("charge limit was left at 81%".into())),
+            Some(81),
+        );
+
+        assert_eq!(
+            app.vehicle_details_cache.get(vin).unwrap().charge_limit_soc,
+            Some(81)
+        );
+        assert!(app.status_message.contains("left at 81%"));
+    }
+
+    #[test]
+    fn help_confirm_returns_selected_command() {
+        let mut app = test_app();
+        app.open_help();
+        assert!(app.is_help_open());
+        app.help_move_selection(2); // refresh
+        let command = app.confirm_help_selection().expect("command");
+        assert_eq!(command, HomeCommand::Refresh);
+        assert!(!app.is_help_open());
+    }
+
+    #[test]
     fn begin_temp_input_seeds_from_target_setting() {
         let mut app = test_app();
         let fetched_at = Utc::now();
@@ -1409,6 +1743,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1452,6 +1787,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1497,6 +1833,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1539,6 +1876,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1581,6 +1919,7 @@ mod tests {
                 battery_level: Some(55),
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: Some(90),
                 charge_limit_soc_min: Some(50),
                 charge_limit_soc_max: Some(100),
@@ -1623,6 +1962,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: Some(80),
                 charge_limit_soc_min: Some(50),
                 charge_limit_soc_max: Some(100),
@@ -1665,6 +2005,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: Some(90),
                 charge_limit_soc_min: Some(50),
                 charge_limit_soc_max: Some(100),
@@ -1709,6 +2050,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: Some(100),
                 charge_limit_soc_min: Some(50),
                 charge_limit_soc_max: Some(100),
@@ -1751,6 +2093,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: Some(80),
                 charge_limit_soc_min: Some(50),
                 charge_limit_soc_max: Some(100),
@@ -1799,6 +2142,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
                 charge_limit_soc_min: None,
                 charge_limit_soc_max: None,
@@ -1852,6 +2196,7 @@ mod tests {
                 battery_level: None,
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,
@@ -1929,6 +2274,7 @@ mod tests {
                 battery_level: Some(50),
                 charging_state: None,
                 battery_range: None,
+            charge_rate: None,
                 charge_limit_soc: None,
             charge_limit_soc_min: None,
             charge_limit_soc_max: None,

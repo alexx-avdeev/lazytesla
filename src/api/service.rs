@@ -1,7 +1,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::api::commands::{ClimateAction, LockAction, WindowAction};
+use std::time::Duration;
+
+use crate::api::commands::{
+    charge_session_complete_message, is_actively_charging, is_already_set_reason,
+    is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
+    parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
+    WindowAction,
+};
 use serde_json::json;
 use crate::api::details::VehicleDetails;
 use crate::api::{needs_partner_registration, FleetClient, Vehicle};
@@ -17,6 +24,7 @@ pub struct FleetApi {
     partner: PartnerAuth,
     proxy_configured: bool,
     vcp: Option<VehicleCommandClient>,
+    charge_resume_timing: ChargeResumeTiming,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +51,7 @@ impl FleetApi {
             proxy_configured: !config.uses_native_commands()
                 && config.command_proxy_url.is_some(),
             vcp,
+            charge_resume_timing: ChargeResumeTiming::default(),
         })
     }
 
@@ -53,7 +62,14 @@ impl FleetApi {
             partner,
             proxy_configured: true,
             vcp: None,
+            charge_resume_timing: ChargeResumeTiming::default(),
         }
+    }
+
+    /// Override the pacing of the charge-session restart workaround (used by tests).
+    pub fn with_charge_resume_timing(mut self, timing: ChargeResumeTiming) -> Self {
+        self.charge_resume_timing = timing;
+        self
     }
 
     pub async fn refresh_vehicles(
@@ -235,6 +251,207 @@ impl FleetApi {
             )
             .await
     }
+
+    pub async fn fetch_vehicle_details(
+        &self,
+        vin: &str,
+        access_token: &str,
+    ) -> Result<VehicleDetails> {
+        self.fleet.get_vehicle_data(vin, access_token).await
+    }
+
+    /// Start or stop charging.
+    ///
+    /// Once a plug session reaches the charge limit the car reports `Complete` and rejects
+    /// `charge_start` with reason `complete`, even after the battery has drained below the
+    /// limit. In that case the session is restarted by briefly changing the charge limit
+    /// (see [`Self::restart_complete_charge_session`]).
+    ///
+    /// `on_status` receives progress messages while the restart is running.
+    pub async fn send_charge_command(
+        &mut self,
+        vin: &str,
+        action: ChargeAction,
+        access_token: &str,
+        on_status: &(dyn Fn(String) + Send + Sync),
+    ) -> ChargeCommandReport {
+        if action != ChargeAction::Start {
+            return self
+                .send_charge_command_once(vin, action, access_token)
+                .await
+                .map(|()| ChargeCommandResult::Stopped)
+                .into();
+        }
+
+        match self.send_charge_start_result(vin, access_token).await {
+            Err(err) if is_charge_session_complete_reason(&err.to_string()) => {
+                self.restart_complete_charge_session(vin, access_token, on_status)
+                    .await
+            }
+            other => other.into(),
+        }
+    }
+
+    /// Workaround for a `Complete` plug session that refuses `charge_start`.
+    ///
+    /// 1. Read the live charge limit and battery level (never the cached ones).
+    /// 2. Move the limit by one percent (up, or down when already at the maximum).
+    /// 3. When the limit was raised, wait for the car to leave `Complete`.
+    /// 4. Put the original limit back, retrying on failure. If that still fails the outcome
+    ///    carries the limit the car was left at so the caller can tell the user.
+    /// 5. Send `charge_start` unless the car was already seen charging.
+    async fn restart_complete_charge_session(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+        on_status: &(dyn Fn(String) + Send + Sync),
+    ) -> ChargeCommandReport {
+        on_status("Charge session is complete; checking vehicle state...".into());
+        let details = match self.fetch_vehicle_details(vin, access_token).await {
+            Ok(details) => details,
+            Err(err) => {
+                return Err(AppError::Api(format!(
+                    "charge complete for this plug session, and reading the vehicle state to \
+                     restart it failed: {err}"
+                )))
+                .into();
+            }
+        };
+
+        let Some(limit) = details.charge_limit_soc else {
+            return Err(AppError::Api(charge_session_complete_message())).into();
+        };
+        if details.battery_level.is_some_and(|level| level >= limit) {
+            return Err(AppError::Api(format!(
+                "battery is already at the {limit}% charge limit — raise the limit (b) to charge further"
+            )))
+            .into();
+        }
+
+        let nudged = nudge_charge_limit_percent(limit, details.charge_limit_bounds().max);
+        on_status(format!(
+            "Restarting charge session (limit {limit}% → {nudged}% → {limit}%)..."
+        ));
+        if let Err(err) = self.send_charge_limit_command(vin, nudged, access_token).await {
+            return Err(err).into();
+        }
+
+        // Lowering the limit cannot restart charging; in that case the restore is the raise.
+        let mut charging = false;
+        if nudged > limit {
+            charging = self.wait_until_session_leaves_complete(vin, access_token).await;
+        }
+
+        if let Err(err) = self.restore_charge_limit(vin, limit, access_token).await {
+            return ChargeCommandReport {
+                result: Err(AppError::Api(format!(
+                    "charge limit was left at {nudged}% — restoring {limit}% failed ({err}). \
+                     Set it back with b."
+                ))),
+                charge_limit_left_at: Some(nudged),
+            };
+        }
+
+        if charging {
+            return Ok(ChargeCommandResult::AlreadyActive(
+                ChargeAlreadyActive::Charging,
+            ))
+            .into();
+        }
+
+        match self.send_charge_start_result(vin, access_token).await {
+            Err(err) if is_charge_session_complete_reason(&err.to_string()) => {
+                Err(AppError::Api(
+                    "vehicle still reports charge complete after resetting the charge limit — \
+                     unplug and replug to restart charging"
+                        .into(),
+                ))
+                .into()
+            }
+            other => other.into(),
+        }
+    }
+
+    /// Poll vehicle data until `charging_state` is no longer `Complete`.
+    /// Returns whether the car was seen actively charging.
+    async fn wait_until_session_leaves_complete(&mut self, vin: &str, access_token: &str) -> bool {
+        let timing = self.charge_resume_timing;
+        for _ in 0..timing.poll_attempts {
+            tokio::time::sleep(timing.poll_interval).await;
+            let Ok(details) = self.fetch_vehicle_details(vin, access_token).await else {
+                continue;
+            };
+            let state = details.charging_state.as_deref();
+            if !is_charge_complete_state(state) {
+                return is_actively_charging(state);
+            }
+        }
+        false
+    }
+
+    /// Put the original charge limit back; `already_set` counts as success.
+    async fn restore_charge_limit(
+        &mut self,
+        vin: &str,
+        limit: u8,
+        access_token: &str,
+    ) -> Result<()> {
+        let timing = self.charge_resume_timing;
+        let mut attempt = 1;
+        loop {
+            match self.send_charge_limit_command(vin, limit, access_token).await {
+                Ok(()) => return Ok(()),
+                Err(err) if is_already_set_reason(&err.to_string()) => return Ok(()),
+                Err(err) if attempt >= timing.restore_attempts => return Err(err),
+                Err(_) => {
+                    attempt += 1;
+                    tokio::time::sleep(timing.restore_retry_delay).await;
+                }
+            }
+        }
+    }
+
+    /// `charge_start`; maps already-active vehicle reasons to [`ChargeCommandResult::AlreadyActive`].
+    async fn send_charge_start_result(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+    ) -> Result<ChargeCommandResult> {
+        match self
+            .send_charge_command_once(vin, ChargeAction::Start, access_token)
+            .await
+        {
+            Ok(()) => Ok(ChargeCommandResult::Started),
+            Err(err) => match parse_charge_already_active(&err.to_string()) {
+                Some(kind) => Ok(ChargeCommandResult::AlreadyActive(kind)),
+                None => Err(err),
+            },
+        }
+    }
+
+    async fn send_charge_command_once(
+        &mut self,
+        vin: &str,
+        action: ChargeAction,
+        access_token: &str,
+    ) -> Result<()> {
+        if let Some(vcp) = &mut self.vcp {
+            return match action {
+                ChargeAction::Start => vcp.charge_start(vin, access_token).await,
+                ChargeAction::Stop => vcp.charge_stop(vin, access_token).await,
+            }
+            .map_err(map_vehicle_command_error);
+        }
+
+        self.command
+            .send_command(
+                vin,
+                action.command_name(),
+                access_token,
+                self.proxy_configured,
+            )
+            .await
+    }
 }
 
 fn map_vehicle_command_error(err: VehicleCommandError) -> AppError {
@@ -245,6 +462,59 @@ fn map_vehicle_command_error(err: VehicleCommandError) -> AppError {
         ),
         VehicleCommandError::VehicleUnavailable(message) => AppError::Api(message),
         VehicleCommandError::InvalidKey(message) => AppError::Config(message),
+        VehicleCommandError::CommandRejected(reason)
+            if is_charge_session_complete_reason(&reason) =>
+        {
+            AppError::Api(charge_session_complete_message())
+        }
         other => AppError::Api(other.to_string()),
+    }
+}
+
+/// Outcome of a charge start/stop command before UI verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeCommandResult {
+    Started,
+    Stopped,
+    AlreadyActive(ChargeAlreadyActive),
+}
+
+/// Result of [`FleetApi::send_charge_command`].
+#[derive(Debug)]
+pub struct ChargeCommandReport {
+    pub result: Result<ChargeCommandResult>,
+    /// Set when the charge-session restart changed the charge limit and could not restore it:
+    /// the limit the car is now at.
+    pub charge_limit_left_at: Option<u8>,
+}
+
+impl From<Result<ChargeCommandResult>> for ChargeCommandReport {
+    fn from(result: Result<ChargeCommandResult>) -> Self {
+        Self {
+            result,
+            charge_limit_left_at: None,
+        }
+    }
+}
+
+/// Pacing of the charge-session restart workaround.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChargeResumeTiming {
+    /// Delay before each vehicle-data poll while waiting for the car to leave `Complete`.
+    pub poll_interval: Duration,
+    pub poll_attempts: u32,
+    /// Total attempts to put the original charge limit back.
+    pub restore_attempts: u32,
+    pub restore_retry_delay: Duration,
+}
+
+impl Default for ChargeResumeTiming {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(2),
+            poll_attempts: 5,
+            restore_attempts: 3,
+            restore_retry_delay: Duration::from_secs(2),
+        }
     }
 }

@@ -499,3 +499,233 @@ async fn fetch_vehicles_retries_list_after_registration_error() {
 
     assert_eq!(vehicles.len(), 1);
 }
+const VIN: &str = "5YJSA11111111111";
+
+fn fast_resume_api(server: &MockServer) -> FleetApi {
+    mock_fleet_api(server).with_charge_resume_timing(lazytesla::api::ChargeResumeTiming {
+        poll_interval: std::time::Duration::ZERO,
+        poll_attempts: 2,
+        restore_attempts: 3,
+        restore_retry_delay: std::time::Duration::ZERO,
+    })
+}
+
+fn charge_state_response(state: &str, battery_level: u8, limit: u8) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "response": {
+            "vin": VIN,
+            "state": "online",
+            "charge_state": {
+                "battery_level": battery_level,
+                "charging_state": state,
+                "charge_limit_soc": limit
+            }
+        }
+    }))
+}
+
+fn command_result(result: bool, reason: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "response": { "result": result, "reason": reason }
+    }))
+}
+
+async fn mount_command(server: &MockServer, command: &str, response: ResponseTemplate, times: u64) {
+    Mock::given(method("POST"))
+        .and(path(format!("/api/1/vehicles/{VIN}/command/{command}")))
+        .respond_with(response)
+        .up_to_n_times(times)
+        .mount(server)
+        .await;
+}
+
+async fn mount_vehicle_data(server: &MockServer, response: ResponseTemplate, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/1/vehicles/{VIN}/vehicle_data")))
+        .respond_with(response)
+        .up_to_n_times(times)
+        .mount(server)
+        .await;
+}
+
+/// Requests in arrival order, as `vehicle_data` or `<command>[ <body>]`.
+async fn request_log(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .expect("request recording enabled")
+        .iter()
+        .map(|request| {
+            let name = request.url.path().rsplit('/').next().unwrap_or("").to_string();
+            let body = String::from_utf8_lossy(&request.body);
+            if body.is_empty() || body == "{}" {
+                name
+            } else {
+                format!("{name} {body}")
+            }
+        })
+        .collect()
+}
+
+async fn start_charging(api: &mut FleetApi) -> lazytesla::api::ChargeCommandReport {
+    api.send_charge_command(
+        VIN,
+        lazytesla::api::ChargeAction::Start,
+        "user-token",
+        &|_status| {},
+    )
+    .await
+}
+
+#[tokio::test]
+async fn charge_start_succeeds_without_touching_charge_limit() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(true, ""), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    assert_eq!(
+        report.result.expect("started"),
+        lazytesla::api::ChargeCommandResult::Started
+    );
+    assert_eq!(report.charge_limit_left_at, None);
+    assert_eq!(request_log(&server).await, vec!["charge_start"]);
+}
+
+#[tokio::test]
+async fn complete_session_is_restarted_by_nudging_live_charge_limit() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 2).await;
+    // Live limit is 90 (whatever the UI cache says); car starts charging once it is raised.
+    mount_vehicle_data(&server, charge_state_response("Complete", 85, 90), 1).await;
+    mount_vehicle_data(&server, charge_state_response("Charging", 85, 91), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    assert_eq!(
+        report.result.expect("restarted"),
+        lazytesla::api::ChargeCommandResult::AlreadyActive(
+            lazytesla::api::ChargeAlreadyActive::Charging
+        )
+    );
+    assert_eq!(report.charge_limit_left_at, None);
+    assert_eq!(
+        request_log(&server).await,
+        vec![
+            "charge_start",
+            "vehicle_data",
+            r#"set_charge_limit {"percent":91}"#,
+            "vehicle_data",
+            r#"set_charge_limit {"percent":90}"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn complete_session_restart_sends_charge_start_when_car_does_not_start_itself() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_command(&server, "charge_start", command_result(true, ""), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 2).await;
+    mount_vehicle_data(&server, charge_state_response("Complete", 85, 90), 3).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    assert_eq!(
+        report.result.expect("started"),
+        lazytesla::api::ChargeCommandResult::Started
+    );
+    assert_eq!(
+        request_log(&server).await,
+        vec![
+            "charge_start",
+            "vehicle_data",
+            r#"set_charge_limit {"percent":91}"#,
+            "vehicle_data",
+            "vehicle_data",
+            r#"set_charge_limit {"percent":90}"#,
+            "charge_start",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn complete_session_at_max_limit_nudges_down_then_back() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_command(&server, "charge_start", command_result(false, "is_charging"), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 2).await;
+    mount_vehicle_data(&server, charge_state_response("Complete", 96, 100), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    assert_eq!(
+        report.result.expect("restarted"),
+        lazytesla::api::ChargeCommandResult::AlreadyActive(
+            lazytesla::api::ChargeAlreadyActive::Charging
+        )
+    );
+    assert_eq!(
+        request_log(&server).await,
+        vec![
+            "charge_start",
+            "vehicle_data",
+            r#"set_charge_limit {"percent":99}"#,
+            r#"set_charge_limit {"percent":100}"#,
+            "charge_start",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn complete_session_at_charge_limit_is_not_nudged() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_vehicle_data(&server, charge_state_response("Complete", 90, 90), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    let message = report.result.expect_err("nothing to charge").to_string();
+    assert!(message.contains("already at the 90% charge limit"), "{message}");
+    assert_eq!(report.charge_limit_left_at, None);
+    assert_eq!(request_log(&server).await, vec!["charge_start", "vehicle_data"]);
+}
+
+#[tokio::test]
+async fn failed_limit_restore_is_retried_then_reported() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(false, "timeout"), 3).await;
+    mount_vehicle_data(&server, charge_state_response("Complete", 85, 90), 1).await;
+    mount_vehicle_data(&server, charge_state_response("Charging", 85, 91), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    let message = report.result.expect_err("restore failed").to_string();
+    assert!(message.contains("left at 91%"), "{message}");
+    assert_eq!(report.charge_limit_left_at, Some(91));
+    let restores = request_log(&server)
+        .await
+        .iter()
+        .filter(|entry| entry.as_str() == r#"set_charge_limit {"percent":90}"#)
+        .count();
+    assert_eq!(restores, 3);
+}
+
+#[tokio::test]
+async fn limit_restore_recovers_after_transient_failure() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_start", command_result(false, "complete"), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(false, "timeout"), 1).await;
+    mount_command(&server, "set_charge_limit", command_result(true, ""), 1).await;
+    mount_vehicle_data(&server, charge_state_response("Complete", 85, 90), 1).await;
+    mount_vehicle_data(&server, charge_state_response("Charging", 85, 91), 1).await;
+
+    let report = start_charging(&mut fast_resume_api(&server)).await;
+
+    assert!(report.result.is_ok(), "{:?}", report.result);
+    assert_eq!(report.charge_limit_left_at, None);
+}

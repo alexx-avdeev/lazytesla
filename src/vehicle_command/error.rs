@@ -14,6 +14,11 @@ pub enum VehicleCommandError {
     #[error("vehicle command fault: {0}")]
     VehicleFault(String),
 
+    /// The car received and authenticated the command but declined to run it
+    /// (e.g. `complete`, `is_charging`, `already_set`). Retrying cannot help.
+    #[error("car could not execute command: {0}")]
+    CommandRejected(String),
+
     #[error("key not paired with vehicle")]
     KeyNotPaired,
 
