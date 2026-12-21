@@ -8,6 +8,10 @@ use crate::vehicle_command::error::{Result, VehicleCommandError};
 
 pub const USER_AGENT: &str = "lazytesla/0.1.0 tesla-sdk/rust";
 
+/// How long [`FleetTransport::wake_up`] waits for the car to come online.
+pub const WAKE_TIMEOUT: Duration = Duration::from_secs(90);
+const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
+
 pub struct FleetTransport {
     http: Client,
     base_url: String,
@@ -36,7 +40,9 @@ impl FleetTransport {
         &self.server_host
     }
 
+    /// Wake the vehicle and wait until it is online, giving up after [`WAKE_TIMEOUT`].
     pub async fn wake_up(&mut self, vin: &str, access_token: &str) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + WAKE_TIMEOUT;
         loop {
             let endpoint = format!("api/1/vehicles/{vin}/wake_up");
             match self.post_fleet(&endpoint, access_token, None).await {
@@ -50,7 +56,13 @@ impl FleetTransport {
                 Err(err) => return Err(err),
             }
 
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            if tokio::time::Instant::now() + WAKE_RETRY_DELAY > deadline {
+                return Err(VehicleCommandError::VehicleUnavailable(format!(
+                    "vehicle did not wake up within {}s",
+                    WAKE_TIMEOUT.as_secs()
+                )));
+            }
+            tokio::time::sleep(WAKE_RETRY_DELAY).await;
         }
     }
 

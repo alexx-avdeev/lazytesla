@@ -49,14 +49,7 @@ impl VehicleStore {
         let contents = serde_json::to_string_pretty(cache)
             .map_err(|err| AppError::Store(format!("failed to serialize vehicle cache: {err}")))?;
 
-        fs::write(&self.path, contents)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600))?;
-        }
-
+        crate::util::write_private_atomic(&self.path, &contents)?;
         Ok(())
     }
 

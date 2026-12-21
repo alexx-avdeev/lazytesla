@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use directories::BaseDirs;
+use directories::{BaseDirs, ProjectDirs};
 
 use crate::error::{AppError, Result};
 
@@ -24,7 +24,27 @@ pub struct Config {
     pub fleet_key_path: Option<String>,
 }
 
+/// File in the lazytesla config directory holding the same `TESLA_*` variables as `.env`.
+pub const CONFIG_ENV_FILE: &str = "config.env";
+
 impl Config {
+    /// Load `TESLA_*` variables from `.env` in the current directory, then from
+    /// `config.env` in the lazytesla config directory (`~/.config/lazytesla` on Linux).
+    /// Variables that are already set win, so the order is: shell, `.env`, `config.env`.
+    ///
+    /// The config directory is what lets lazytesla run from anywhere, for example when a
+    /// desktop widget starts `lazytesla status`.
+    pub fn load_env_files() {
+        let _ = dotenvy::dotenv();
+        if let Some(path) = Self::config_env_path() {
+            let _ = dotenvy::from_path(path);
+        }
+    }
+
+    pub fn config_env_path() -> Option<PathBuf> {
+        ProjectDirs::from("", "", "lazytesla").map(|dirs| dirs.config_dir().join(CONFIG_ENV_FILE))
+    }
+
     pub fn from_env() -> Result<Self> {
         let client_id = std::env::var("TESLA_CLIENT_ID")
             .map_err(|_| AppError::Config("TESLA_CLIENT_ID is required".into()))?;

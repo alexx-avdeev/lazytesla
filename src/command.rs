@@ -16,6 +16,7 @@ use crate::api::{
     ClimateAction, FleetApi, LockAction, SentryAction, VehicleDetails, WindowAction,
 };
 use crate::config::Config;
+use crate::lock::{FileLock, COMMAND_LOCK};
 use crate::error::Result;
 
 /// Delay after "already requested/charging" before re-fetching vehicle data.
@@ -122,7 +123,12 @@ pub enum CommandSuccess {
 }
 
 /// Run `request` and report on `tx`. Always ends with exactly one [`CommandEvent::Finished`].
+///
+/// Commands run one at a time across every lazytesla process: signed commands carry a
+/// per-session counter kept in `session_cache.json`, and two writers would replay or lose it.
 pub async fn run_command(request: CommandRequest, tx: UnboundedSender<CommandEvent>) {
+    // Best effort: a config directory that cannot be locked should not block the command.
+    let _lock = FileLock::acquire_async(COMMAND_LOCK).await.ok();
     let (result, charge_limit_left_at) = execute(&request, &tx).await;
     let _ = tx.send(CommandEvent::Finished(CommandOutcome {
         vin: request.vin,
