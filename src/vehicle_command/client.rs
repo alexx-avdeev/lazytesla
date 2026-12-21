@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::vehicle_command::charging;
 use crate::vehicle_command::climate;
 use crate::vehicle_command::crypto::key::PrivateKey;
+use crate::vehicle_command::sentry;
 use crate::vehicle_command::windows;
 use crate::vehicle_command::crypto::signer::{
     self, build_outbound_message, build_session_info_request, is_retriable_fault, message_fault_code,
@@ -142,6 +143,24 @@ impl VehicleCommandClient {
     ) -> Result<()> {
         self.fleet.wake_up(vin, access_token).await?;
         let payload = windows::build_window_action(vent)?;
+        self.send_domain_action(
+            vin,
+            access_token,
+            Domain::Infotainment,
+            payload,
+            ResponseKind::CarServer,
+        )
+        .await
+    }
+
+    pub async fn set_sentry_mode(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+        on: bool,
+    ) -> Result<()> {
+        self.fleet.wake_up(vin, access_token).await?;
+        let payload = sentry::build_sentry_mode_action(on)?;
         self.send_domain_action(
             vin,
             access_token,

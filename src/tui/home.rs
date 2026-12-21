@@ -209,6 +209,7 @@ fn detail_lines(details: &VehicleDetails) -> Vec<Line<'_>> {
             "Windows",
             details.windows_status_label(),
         )),
+        Line::from(format_option_bool("Sentry mode", details.sentry_mode)),
         Line::from(format_option_f64("Odometer", details.odometer, "mi")),
         Line::from(format_option_str(
             "Software version",
@@ -575,6 +576,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::raw(" lock   "),
             Span::styled("w", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" windows   "),
+            Span::styled("s", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" sentry   "),
             Span::styled("?", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" help   "),
             Span::styled("q", Style::default().add_modifier(Modifier::BOLD)),

@@ -15,6 +15,7 @@ use crate::api::{
     ClimateAction,
     FleetApi,
     LockAction,
+    SentryAction,
     Vehicle,
     VehicleDetails,
     VehicleRefreshResult,
@@ -359,6 +360,19 @@ impl App {
         )))
     }
 
+    pub fn sentry_toggle_request(&self) -> Option<CommandRequest> {
+        if self.is_modal_open() {
+            return None;
+        }
+
+        let sentry_on = self
+            .selected_vehicle_details()
+            .and_then(|details| details.sentry_mode);
+        self.command_request(VehicleCommand::Sentry(SentryAction::from_sentry_on(
+            sentry_on,
+        )))
+    }
+
     pub fn charge_toggle_request(&self) -> Option<CommandRequest> {
         if self.is_modal_open() {
             return None;
@@ -474,6 +488,15 @@ impl App {
                 match action {
                     WindowAction::Vent => "Windows vented".into(),
                     WindowAction::Close => "Windows closed".into(),
+                }
+            }
+            VehicleCommand::Sentry(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.sentry_mode = Some(action.sentry_on());
+                }
+                match action {
+                    SentryAction::Enable => "Sentry Mode enabled".into(),
+                    SentryAction::Disable => "Sentry Mode disabled".into(),
                 }
             }
             VehicleCommand::Charge(action) => {
@@ -891,6 +914,42 @@ mod tests {
     }
 
     #[test]
+    fn sentry_toggle_enables_then_disables_from_cached_state() {
+        let mut app = test_app();
+        let vin = "5YJSA11111111111";
+        let mut details: VehicleDetails = serde_json::from_value(serde_json::json!({
+            "vin": vin, "display_name": "Car 1", "state": "online", "in_service": false,
+            "battery_level": null, "charging_state": null, "battery_range": null,
+            "charge_limit_soc": null, "locked": null, "odometer": null, "car_version": null,
+            "inside_temp": null, "outside_temp": null, "climate_on": null,
+            "driver_temp_setting": null, "passenger_temp_setting": null,
+            "min_avail_temp_celsius": null, "max_avail_temp_celsius": null,
+            "temperature_units": null, "fetched_at": "2026-12-21T00:00:00Z",
+        }))
+        .expect("details");
+        details.sentry_mode = Some(false);
+        app.vehicle_details_cache.insert(vin.into(), details);
+
+        let request = app.sentry_toggle_request().expect("request");
+        assert_eq!(request.command, VehicleCommand::Sentry(SentryAction::Enable));
+
+        app.begin_command(&request.command);
+        app.apply_command_outcome(CommandOutcome::new(
+            vin,
+            request.command,
+            Ok(CommandSuccess::Done),
+        ));
+        assert_eq!(
+            app.vehicle_details_cache.get(vin).unwrap().sentry_mode,
+            Some(true)
+        );
+        assert_eq!(app.status_message, "Sentry Mode enabled");
+
+        let request = app.sentry_toggle_request().expect("request");
+        assert_eq!(request.command, VehicleCommand::Sentry(SentryAction::Disable));
+    }
+
+    #[test]
     fn apply_vehicle_refresh_updates_cache() {
         let mut app = test_app();
         let fetched_at = Utc::now();
@@ -911,6 +970,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
             odometer: Some(12_345.0),
             car_version: Some("2024.1".into()),
             inside_temp: Some(21.0),
@@ -1031,6 +1091,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1074,6 +1135,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1116,6 +1178,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1159,6 +1222,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1201,6 +1265,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1254,6 +1319,7 @@ mod tests {
                 fp_window: Some(0),
                 rd_window: Some(0),
                 rp_window: Some(0),
+                sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1295,6 +1361,7 @@ mod tests {
                 fp_window: Some(0),
                 rd_window: Some(0),
                 rp_window: Some(0),
+                sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1343,6 +1410,7 @@ mod tests {
                 fp_window: None,
                 rd_window: None,
                 rp_window: None,
+                sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1424,6 +1492,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1468,6 +1537,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1520,6 +1590,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1563,6 +1634,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1606,6 +1678,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1649,6 +1722,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1692,6 +1766,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1737,6 +1812,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1780,6 +1856,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1830,6 +1907,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1887,6 +1965,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1969,6 +2048,7 @@ mod tests {
             fp_window: None,
             rd_window: None,
             rp_window: None,
+            sentry_mode: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,

@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::api::{
     format_temp, is_actively_charging, ChargeAction, ChargeAlreadyActive, ChargeCommandResult,
-    ClimateAction, FleetApi, LockAction, VehicleDetails, WindowAction,
+    ClimateAction, FleetApi, LockAction, SentryAction, VehicleDetails, WindowAction,
 };
 use crate::config::Config;
 use crate::error::Result;
@@ -27,6 +27,7 @@ pub enum VehicleCommand {
     Climate(ClimateAction),
     Lock(LockAction),
     Window(WindowAction),
+    Sentry(SentryAction),
     Charge(ChargeAction),
     SetClimateTemp {
         driver_celsius: f64,
@@ -50,6 +51,8 @@ impl VehicleCommand {
             Self::Lock(LockAction::Unlock) => "Unlocking vehicle...".into(),
             Self::Window(WindowAction::Vent) => "Venting windows...".into(),
             Self::Window(WindowAction::Close) => "Closing windows...".into(),
+            Self::Sentry(SentryAction::Enable) => "Enabling Sentry Mode...".into(),
+            Self::Sentry(SentryAction::Disable) => "Disabling Sentry Mode...".into(),
             Self::Charge(ChargeAction::Start) => "Starting charge...".into(),
             Self::Charge(ChargeAction::Stop) => "Stopping charge...".into(),
             Self::SetClimateTemp {
@@ -144,6 +147,7 @@ async fn execute(
         VehicleCommand::Climate(action) => api.send_climate_command(vin, *action, token).await,
         VehicleCommand::Lock(action) => api.send_lock_command(vin, *action, token).await,
         VehicleCommand::Window(action) => api.send_window_command(vin, *action, token).await,
+        VehicleCommand::Sentry(action) => api.send_sentry_command(vin, *action, token).await,
         VehicleCommand::SetClimateTemp {
             driver_celsius,
             passenger_celsius,
