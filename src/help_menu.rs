@@ -9,6 +9,7 @@ pub enum HomeCommand {
     SetChargeLimit,
     LockToggle,
     WindowToggle,
+    SentryToggle,
     /// Start or stop charging (Alt+C).
     ChargeToggle,
     Logout,
@@ -68,6 +69,11 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         keys: "w",
         description: "Vent or close windows",
         command: HomeCommand::WindowToggle,
+    },
+    HelpEntry {
+        keys: "s",
+        description: "Toggle Sentry Mode on/off",
+        command: HomeCommand::SentryToggle,
     },
     HelpEntry {
         keys: "l",

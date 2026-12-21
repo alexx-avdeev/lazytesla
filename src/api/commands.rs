@@ -211,13 +211,50 @@ impl WindowAction {
     }
 }
 
+/// Fleet `set_sentry_mode` command: enable or disable Sentry Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentryAction {
+    Enable,
+    Disable,
+}
+
+impl SentryAction {
+    pub fn command_name(self) -> &'static str {
+        "set_sentry_mode"
+    }
+
+    pub fn sentry_on(self) -> bool {
+        matches!(self, Self::Enable)
+    }
+
+    /// If Sentry Mode is on, disable it; otherwise enable.
+    pub fn from_sentry_on(sentry_on: Option<bool>) -> Self {
+        if sentry_on == Some(true) {
+            Self::Disable
+        } else {
+            Self::Enable
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         is_actively_charging, is_already_set_reason, is_charge_complete_state,
         is_charge_session_complete_reason, nudge_charge_limit_percent, parse_charge_already_active,
-        ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction, WindowAction,
+        ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction, SentryAction, WindowAction,
     };
+
+    #[test]
+    fn from_sentry_on_enables_when_off_or_unknown() {
+        assert_eq!(SentryAction::from_sentry_on(Some(false)), SentryAction::Enable);
+        assert_eq!(SentryAction::from_sentry_on(None), SentryAction::Enable);
+    }
+
+    #[test]
+    fn from_sentry_on_disables_when_on() {
+        assert_eq!(SentryAction::from_sentry_on(Some(true)), SentryAction::Disable);
+    }
 
     #[test]
     fn from_locked_locks_when_unlocked_or_unknown() {

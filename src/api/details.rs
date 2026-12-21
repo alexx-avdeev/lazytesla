@@ -30,6 +30,9 @@ pub struct VehicleDetails {
     pub rd_window: Option<u8>,
     #[serde(default)]
     pub rp_window: Option<u8>,
+    /// Whether Sentry Mode is on. `None` if unknown or unsupported.
+    #[serde(default)]
+    pub sentry_mode: Option<bool>,
     pub odometer: Option<f64>,
     pub car_version: Option<String>,
     pub inside_temp: Option<f64>,
@@ -105,6 +108,8 @@ pub struct VehicleStateRaw {
     pub rd_window: Option<u8>,
     #[serde(default)]
     pub rp_window: Option<u8>,
+    #[serde(default)]
+    pub sentry_mode: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +172,7 @@ impl VehicleDetails {
             fp_window: raw.vehicle_state.as_ref().and_then(|v| v.fp_window),
             rd_window: raw.vehicle_state.as_ref().and_then(|v| v.rd_window),
             rp_window: raw.vehicle_state.as_ref().and_then(|v| v.rp_window),
+            sentry_mode: raw.vehicle_state.as_ref().and_then(|v| v.sentry_mode),
             odometer: raw.vehicle_state.as_ref().and_then(|v| v.odometer),
             car_version: raw
                 .vehicle_state
@@ -439,6 +445,18 @@ mod tests {
         assert_eq!(details.fp_window, Some(1));
         assert_eq!(details.any_window_open(), Some(true));
         assert_eq!(details.windows_status_label(), Some("open"));
+    }
+
+    #[test]
+    fn parses_sentry_mode() {
+        let json = r#"{
+            "vin": "5YJ3E1EA1JF000001",
+            "state": "online",
+            "vehicle_state": { "sentry_mode": true }
+        }"#;
+        let raw: VehicleDataRaw = serde_json::from_str(json).unwrap();
+        let details = VehicleDetails::from_raw(raw);
+        assert_eq!(details.sentry_mode, Some(true));
     }
 
     #[test]

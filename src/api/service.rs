@@ -7,7 +7,7 @@ use crate::api::commands::{
     charge_session_complete_message, is_actively_charging, is_already_set_reason,
     is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
     parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
-    WindowAction,
+    SentryAction, WindowAction,
 };
 use serde_json::json;
 use crate::api::details::VehicleDetails;
@@ -248,6 +248,30 @@ impl FleetApi {
                     "lat": 0.0,
                     "lon": 0.0,
                 }),
+            )
+            .await
+    }
+
+    pub async fn send_sentry_command(
+        &mut self,
+        vin: &str,
+        action: SentryAction,
+        access_token: &str,
+    ) -> Result<()> {
+        if let Some(vcp) = &mut self.vcp {
+            return vcp
+                .set_sentry_mode(vin, access_token, action.sentry_on())
+                .await
+                .map_err(map_vehicle_command_error);
+        }
+
+        self.command
+            .send_command_with_body(
+                vin,
+                action.command_name(),
+                access_token,
+                self.proxy_configured,
+                json!({ "on": action.sentry_on() }),
             )
             .await
     }

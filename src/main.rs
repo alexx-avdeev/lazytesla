@@ -166,6 +166,9 @@ fn dispatch_key(
         KeyCode::Char('w') if app.screen == Screen::Home => {
             start_command(app, app.window_toggle_request(), &channels.command_tx);
         }
+        KeyCode::Char('s') if app.screen == Screen::Home => {
+            start_command(app, app.sentry_toggle_request(), &channels.command_tx);
+        }
         KeyCode::Char('t') if app.screen == Screen::Home => {
             app.begin_temp_input();
         }
@@ -195,6 +198,7 @@ fn dispatch_home_command(
         HomeCommand::SetChargeLimit => app.begin_charge_limit_input(),
         HomeCommand::LockToggle => start_command(app, app.lock_toggle_request(), &channels.command_tx),
         HomeCommand::WindowToggle => start_command(app, app.window_toggle_request(), &channels.command_tx),
+        HomeCommand::SentryToggle => start_command(app, app.sentry_toggle_request(), &channels.command_tx),
         HomeCommand::ChargeToggle => start_command(app, app.charge_toggle_request(), &channels.command_tx),
         HomeCommand::Logout => {
             if let Err(err) = app.logout() {
