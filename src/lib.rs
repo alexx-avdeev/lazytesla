@@ -1,6 +1,7 @@
 pub mod api;
 pub mod app;
 pub mod auth;
+pub mod command;
 pub mod config;
 pub mod error;
 pub mod help_menu;

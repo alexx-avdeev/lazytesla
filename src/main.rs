@@ -1,12 +1,10 @@
 use std::time::Duration;
 
 use lazytesla::api::VehicleRefreshResult;
-use lazytesla::app::{
-    refresh_vehicles, send_charge_command, send_climate_command, send_lock_command,
-    send_set_charge_limit_command, send_set_climate_temp_command, send_window_command, App, Screen,
-};
+use lazytesla::app::{refresh_vehicles, App, Screen};
 use lazytesla::auth::oauth::{OAuthClient, TokenSet};
 use lazytesla::auth::server::CallbackServer;
+use lazytesla::command::{run_command, CommandEvent, CommandRequest};
 use lazytesla::config::Config;
 use lazytesla::error::{AppError, Result};
 use lazytesla::help_menu::HomeCommand;
@@ -16,12 +14,8 @@ use tokio::sync::mpsc;
 
 struct CommandChannels {
     refresh_tx: mpsc::UnboundedSender<Result<VehicleRefreshResult>>,
-    climate_tx: mpsc::UnboundedSender<lazytesla::app::ClimateCommandOutcome>,
-    lock_tx: mpsc::UnboundedSender<lazytesla::app::LockCommandOutcome>,
-    temp_tx: mpsc::UnboundedSender<lazytesla::app::SetClimateTempCommandOutcome>,
-    charge_limit_tx: mpsc::UnboundedSender<lazytesla::app::SetChargeLimitCommandOutcome>,
-    window_tx: mpsc::UnboundedSender<lazytesla::app::WindowCommandOutcome>,
-    charge_tx: mpsc::UnboundedSender<lazytesla::app::ChargeCommandOutcome>,
+    /// Progress and results of every vehicle command.
+    command_tx: mpsc::UnboundedSender<CommandEvent>,
 }
 
 #[tokio::main]
@@ -50,27 +44,11 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
     let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<Result<TokenSet>>();
     let (refresh_tx, mut refresh_rx) =
         mpsc::unbounded_channel::<Result<VehicleRefreshResult>>();
-    let (climate_tx, mut climate_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::ClimateCommandOutcome>();
-    let (lock_tx, mut lock_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::LockCommandOutcome>();
-    let (temp_tx, mut temp_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::SetClimateTempCommandOutcome>();
-    let (charge_limit_tx, mut charge_limit_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::SetChargeLimitCommandOutcome>();
-    let (window_tx, mut window_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::WindowCommandOutcome>();
-    let (charge_tx, mut charge_rx) =
-        mpsc::unbounded_channel::<lazytesla::app::ChargeCommandOutcome>();
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel::<CommandEvent>();
 
     let channels = CommandChannels {
         refresh_tx: refresh_tx.clone(),
-        climate_tx: climate_tx.clone(),
-        lock_tx: lock_tx.clone(),
-        temp_tx: temp_tx.clone(),
-        charge_limit_tx: charge_limit_tx.clone(),
-        window_tx: window_tx.clone(),
-        charge_tx: charge_tx.clone(),
+        command_tx: command_tx.clone(),
     };
 
     if app.is_authenticated() {
@@ -98,39 +76,8 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
             app.apply_vehicle_refresh(result);
         }
 
-        if let Ok(outcome) = climate_rx.try_recv() {
-            app.apply_climate_command(&outcome.vin, outcome.result);
-        }
-
-        if let Ok(outcome) = lock_rx.try_recv() {
-            app.apply_lock_command(&outcome.vin, outcome.result);
-        }
-
-        if let Ok(outcome) = temp_rx.try_recv() {
-            app.apply_set_climate_temp(&outcome.vin, outcome.result);
-        }
-
-        if let Ok(outcome) = charge_limit_rx.try_recv() {
-            app.apply_set_charge_limit(&outcome.vin, outcome.result);
-        }
-
-        if let Ok(outcome) = window_rx.try_recv() {
-            app.apply_window_command(&outcome.vin, outcome.result);
-        }
-
-        if let Ok(outcome) = charge_rx.try_recv() {
-            match outcome {
-                lazytesla::app::ChargeCommandOutcome::Status { message } => {
-                    app.apply_charge_command_status(message);
-                }
-                lazytesla::app::ChargeCommandOutcome::Finished {
-                    vin,
-                    result,
-                    charge_limit_left_at,
-                } => {
-                    app.apply_charge_command(&vin, result, charge_limit_left_at);
-                }
-            }
+        while let Ok(event) = command_rx.try_recv() {
+            app.apply_command_event(event);
         }
 
         if event::poll(Duration::from_millis(100))? {
@@ -140,17 +87,13 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
                 }
 
                 if app.screen == Screen::Home && app.is_editing_temp() {
-                    if handle_temp_input_key(&mut app, key.code, channels.temp_tx.clone()) {
+                    if handle_temp_input_key(&mut app, key.code, &channels.command_tx) {
                         continue;
                     }
                 }
 
                 if app.screen == Screen::Home && app.is_editing_charge_limit() {
-                    if handle_charge_limit_input_key(
-                        &mut app,
-                        key.code,
-                        channels.charge_limit_tx.clone(),
-                    ) {
+                    if handle_charge_limit_input_key(&mut app, key.code, &channels.command_tx) {
                         continue;
                     }
                 }
@@ -198,10 +141,10 @@ fn dispatch_key(
             app.open_help();
         }
         KeyCode::Char('c') if app.screen == Screen::Home && alt => {
-            request_charge_toggle(app, channels.charge_tx.clone());
+            start_command(app, app.charge_toggle_request(), &channels.command_tx);
         }
         KeyCode::Char('c') if app.screen == Screen::Home && !alt => {
-            request_climate_toggle(app, channels.climate_tx.clone());
+            start_command(app, app.climate_toggle_request(), &channels.command_tx);
         }
         KeyCode::Char('l') if app.screen == Screen::Home => {
             if let Err(err) = app.logout() {
@@ -218,10 +161,10 @@ fn dispatch_key(
             app.select_next_vehicle();
         }
         KeyCode::Char('u') if app.screen == Screen::Home => {
-            request_lock_toggle(app, channels.lock_tx.clone());
+            start_command(app, app.lock_toggle_request(), &channels.command_tx);
         }
         KeyCode::Char('w') if app.screen == Screen::Home => {
-            request_window_toggle(app, channels.window_tx.clone());
+            start_command(app, app.window_toggle_request(), &channels.command_tx);
         }
         KeyCode::Char('t') if app.screen == Screen::Home => {
             app.begin_temp_input();
@@ -246,13 +189,13 @@ fn dispatch_home_command(
         HomeCommand::NextVehicle => app.select_next_vehicle(),
         HomeCommand::Refresh => request_vehicle_refresh(app, channels.refresh_tx.clone()),
         HomeCommand::ClimateToggle => {
-            request_climate_toggle(app, channels.climate_tx.clone());
+            start_command(app, app.climate_toggle_request(), &channels.command_tx);
         }
         HomeCommand::SetTemp => app.begin_temp_input(),
         HomeCommand::SetChargeLimit => app.begin_charge_limit_input(),
-        HomeCommand::LockToggle => request_lock_toggle(app, channels.lock_tx.clone()),
-        HomeCommand::WindowToggle => request_window_toggle(app, channels.window_tx.clone()),
-        HomeCommand::ChargeToggle => request_charge_toggle(app, channels.charge_tx.clone()),
+        HomeCommand::LockToggle => start_command(app, app.lock_toggle_request(), &channels.command_tx),
+        HomeCommand::WindowToggle => start_command(app, app.window_toggle_request(), &channels.command_tx),
+        HomeCommand::ChargeToggle => start_command(app, app.charge_toggle_request(), &channels.command_tx),
         HomeCommand::Logout => {
             if let Err(err) = app.logout() {
                 app.set_error(err);
@@ -295,15 +238,12 @@ fn handle_help_key(app: &mut App, code: KeyCode) -> HelpKeyResult {
 fn handle_temp_input_key(
     app: &mut App,
     code: KeyCode,
-    temp_tx: mpsc::UnboundedSender<lazytesla::app::SetClimateTempCommandOutcome>,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
 ) -> bool {
     match code {
         KeyCode::Enter => {
             if let Some(request) = app.submit_temp_input() {
-                tokio::spawn(async move {
-                    let outcome = send_set_climate_temp_command(request).await;
-                    let _ = temp_tx.send(outcome);
-                });
+                spawn_command(request, command_tx);
             }
             true
         }
@@ -343,15 +283,12 @@ fn handle_temp_input_key(
 fn handle_charge_limit_input_key(
     app: &mut App,
     code: KeyCode,
-    charge_limit_tx: mpsc::UnboundedSender<lazytesla::app::SetChargeLimitCommandOutcome>,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
 ) -> bool {
     match code {
         KeyCode::Enter => {
             if let Some(request) = app.submit_charge_limit_input() {
-                tokio::spawn(async move {
-                    let outcome = send_set_charge_limit_command(request).await;
-                    let _ = charge_limit_tx.send(outcome);
-                });
+                spawn_command(request, command_tx);
             }
             true
         }
@@ -380,67 +317,23 @@ fn handle_charge_limit_input_key(
     }
 }
 
-fn request_climate_toggle(
+/// Begin a command built from the current selection, if there is one to run.
+fn start_command(
     app: &mut App,
-    climate_tx: mpsc::UnboundedSender<lazytesla::app::ClimateCommandOutcome>,
+    request: Option<CommandRequest>,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
 ) {
-    let Some(request) = app.climate_toggle_request() else {
+    let Some(request) = request else {
         return;
     };
 
-    app.begin_climate_command(request.action);
-
-    tokio::spawn(async move {
-        let outcome = send_climate_command(request).await;
-        let _ = climate_tx.send(outcome);
-    });
+    app.begin_command(&request.command);
+    spawn_command(request, command_tx);
 }
 
-fn request_lock_toggle(
-    app: &mut App,
-    lock_tx: mpsc::UnboundedSender<lazytesla::app::LockCommandOutcome>,
-) {
-    let Some(request) = app.lock_toggle_request() else {
-        return;
-    };
-
-    app.begin_lock_command(request.action);
-
-    tokio::spawn(async move {
-        let outcome = send_lock_command(request).await;
-        let _ = lock_tx.send(outcome);
-    });
-}
-
-fn request_window_toggle(
-    app: &mut App,
-    window_tx: mpsc::UnboundedSender<lazytesla::app::WindowCommandOutcome>,
-) {
-    let Some(request) = app.window_toggle_request() else {
-        return;
-    };
-
-    app.begin_window_command(request.action);
-
-    tokio::spawn(async move {
-        let outcome = send_window_command(request).await;
-        let _ = window_tx.send(outcome);
-    });
-}
-
-fn request_charge_toggle(
-    app: &mut App,
-    charge_tx: mpsc::UnboundedSender<lazytesla::app::ChargeCommandOutcome>,
-) {
-    let Some(request) = app.charge_toggle_request() else {
-        return;
-    };
-
-    app.begin_charge_command(request.action);
-
-    tokio::spawn(async move {
-        send_charge_command(request, charge_tx).await;
-    });
+/// Run a command that the app has already marked as begun.
+fn spawn_command(request: CommandRequest, command_tx: &mpsc::UnboundedSender<CommandEvent>) {
+    tokio::spawn(run_command(request, command_tx.clone()));
 }
 
 fn request_vehicle_refresh(
