@@ -88,7 +88,7 @@ impl SessionStore {
 
     pub fn save(&self) -> Result<()> {
         let contents = serde_json::to_string_pretty(&self.cache)?;
-        fs::write(&self.path, contents)?;
+        crate::util::write_private_atomic(&self.path, &contents)?;
         Ok(())
     }
 

@@ -23,7 +23,7 @@ use crate::api::{
 };
 use crate::help_menu::{HelpEntry, HomeCommand, HELP_ENTRIES};
 use crate::auth::oauth::{OAuthClient, TokenSet};
-use crate::auth::store::{StoredTokens, TokenStore};
+use crate::auth::store::{fresh_tokens, StoredTokens, TokenStore};
 use crate::command::{CommandEvent, CommandOutcome, CommandRequest, CommandSuccess, VehicleCommand};
 use crate::config::Config;
 use crate::error::{AppError, Result};
@@ -124,21 +124,18 @@ impl App {
     }
 
     async fn try_restore_session(&mut self) -> Result<()> {
-        let Some(stored) = self.token_store.load()? else {
-            return Ok(());
-        };
-
         self.status_message = "Restoring session...".into();
         self.auth_status = AuthStatus::ExchangingToken;
 
-        let tokens = if TokenStore::is_expired(&stored) {
-            self.oauth.refresh(&stored.refresh_token).await?
-        } else {
-            TokenSet {
-                access_token: stored.access_token.clone(),
-                refresh_token: stored.refresh_token.clone(),
-                expires_at: stored.expires_at,
-            }
+        let Some(stored) = fresh_tokens(&self.oauth, &self.token_store).await? else {
+            self.status_message = "Press Enter to sign in with Tesla".into();
+            self.auth_status = AuthStatus::NotAuthenticated;
+            return Ok(());
+        };
+        let tokens = TokenSet {
+            access_token: stored.access_token,
+            refresh_token: stored.refresh_token,
+            expires_at: stored.expires_at,
         };
 
         self.set_authenticated(tokens).await?;

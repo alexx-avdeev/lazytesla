@@ -4,6 +4,7 @@ use lazytesla::api::VehicleRefreshResult;
 use lazytesla::app::{refresh_vehicles, App, Screen};
 use lazytesla::auth::oauth::{OAuthClient, TokenSet};
 use lazytesla::auth::server::CallbackServer;
+use lazytesla::cli::{self, CliError, Invocation};
 use lazytesla::command::{run_command, CommandEvent, CommandRequest};
 use lazytesla::config::Config;
 use lazytesla::error::{AppError, Result};
@@ -20,11 +21,36 @@ struct CommandChannels {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Load project .env when present; existing shell variables take precedence.
-    let _ = dotenvy::dotenv();
+    let invocation = match cli::parse_args(std::env::args().skip(1)) {
+        Ok(invocation) => invocation,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!();
+            eprint!("{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    match invocation {
+        Invocation::Help => {
+            print!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Invocation::Version => {
+            println!("lazytesla {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    // Shell variables win, then .env in the current directory, then the config directory.
+    Config::load_env_files();
 
     let config = match Config::from_env() {
         Ok(config) => config,
+        Err(err) if invocation != Invocation::Tui => {
+            println!("{}", CliError::from(err).to_json());
+            std::process::exit(1);
+        }
         Err(err) => {
             eprintln!("{err}");
             eprintln!();
@@ -32,6 +58,34 @@ async fn main() -> Result<()> {
             std::process::exit(1);
         }
     };
+
+    let ok = match invocation {
+        Invocation::Status => print_result(cli::status(&config).await),
+        Invocation::Wake { vin } => print_result(cli::wake(&config, &vin).await),
+        Invocation::Run { vin, command } => {
+            cli::run(&config, &vin, command, &mut |line| println!("{line}")).await
+        }
+        Invocation::Tui | Invocation::Help | Invocation::Version => {
+            return run_tui(config).await;
+        }
+    };
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+fn print_result(result: std::result::Result<serde_json::Value, CliError>) -> bool {
+    match result {
+        Ok(value) => {
+            println!("{value}");
+            true
+        }
+        Err(err) => {
+            println!("{}", err.to_json());
+            false
+        }
+    }
+}
+
+async fn run_tui(config: Config) -> Result<()> {
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, config).await;

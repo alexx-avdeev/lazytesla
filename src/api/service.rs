@@ -101,6 +101,12 @@ impl FleetApi {
             self.register_partner(domain).await?;
         }
 
+        self.list_vehicles(config, access_token).await
+    }
+
+    /// List vehicles, registering the partner domain only if Tesla asks for it. Cheaper than
+    /// [`Self::fetch_vehicles`] for callers that poll.
+    pub async fn list_vehicles(&self, config: &Config, access_token: &str) -> Result<Vec<Vehicle>> {
         match self.fleet.list_vehicles(access_token).await {
             Ok(vehicles) => Ok(vehicles),
             Err(err) if needs_partner_registration(&err.to_string()) => {

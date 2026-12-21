@@ -5,7 +5,8 @@ use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::oauth::TokenSet;
+use crate::auth::oauth::{OAuthClient, TokenSet};
+use crate::lock::{FileLock, TOKEN_LOCK};
 use crate::error::{AppError, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +24,34 @@ impl From<TokenSet> for StoredTokens {
             expires_at: tokens.expires_at,
         }
     }
+}
+
+const EXPIRY_MARGIN_SECS: i64 = 120;
+
+/// The stored tokens, refreshed first when the access token has expired.
+///
+/// Returns `None` when nobody has signed in. The refresh runs under a file lock and
+/// re-reads the store once it holds it: Tesla refresh tokens are single use, so two
+/// lazytesla processes (the TUI and a `lazytesla status` poll) must not both spend one.
+pub async fn fresh_tokens(oauth: &OAuthClient, store: &TokenStore) -> Result<Option<StoredTokens>> {
+    let Some(stored) = store.load()? else {
+        return Ok(None);
+    };
+    if !TokenStore::is_expired(&stored) {
+        return Ok(Some(stored));
+    }
+
+    let _lock = FileLock::acquire_async(TOKEN_LOCK).await?;
+    let Some(stored) = store.load()? else {
+        return Ok(None);
+    };
+    if !TokenStore::is_expired(&stored) {
+        return Ok(Some(stored));
+    }
+
+    let refreshed = StoredTokens::from(oauth.refresh(&stored.refresh_token).await?);
+    store.save(&refreshed)?;
+    Ok(Some(refreshed))
 }
 
 pub struct TokenStore {
@@ -56,14 +85,7 @@ impl TokenStore {
         let contents = serde_json::to_string_pretty(tokens)
             .map_err(|err| AppError::Store(format!("failed to serialize tokens: {err}")))?;
 
-        fs::write(&self.path, contents)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600))?;
-        }
-
+        crate::util::write_private_atomic(&self.path, &contents)?;
         Ok(())
     }
 
@@ -74,8 +96,10 @@ impl TokenStore {
         Ok(())
     }
 
+    /// True when the access token has expired or is about to, so that a command started
+    /// now does not run out of time halfway through.
     pub fn is_expired(tokens: &StoredTokens) -> bool {
-        tokens.expires_at <= Utc::now()
+        tokens.expires_at <= Utc::now() + chrono::Duration::seconds(EXPIRY_MARGIN_SECS)
     }
 
     #[cfg(test)]

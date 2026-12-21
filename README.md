@@ -76,6 +76,20 @@ export TESLA_CLIENT_SECRET="your-client-secret"
 export TESLA_DOMAIN="example.com"
 ```
 
+### Config file
+
+Instead of exporting the variables or keeping a `.env` in the directory you start from, put
+the same lines in `config.env` in the lazytesla config directory:
+
+```
+~/.config/lazytesla/config.env                            # Linux
+~/Library/Application Support/lazytesla/config.env        # macOS
+```
+
+This is what lets `lazytesla` run from anywhere, including when a desktop widget starts it.
+Shell variables win over `.env`, which wins over `config.env`. Use absolute or `~/` paths
+for `TESLA_FLEET_KEY`, and keep the file private (`chmod 600`): it holds your client secret.
+
 ## Build and run
 
 ```bash
@@ -113,6 +127,29 @@ Tokens are stored at:
 | `q` | Quit |
 
 Vehicle details are cached in memory. Switching vehicles shows cached data immediately; press `r` to fetch fresh data from the API.
+
+## Headless commands
+
+For scripts and desktop widgets, `lazytesla` can run without the terminal UI. These print
+JSON on stdout, use the session you signed in with in the UI, and never prompt.
+
+```bash
+lazytesla status                          # every vehicle and its details
+lazytesla run <vin> lock                  # also: unlock, climate-on, climate-off,
+                                          # charge-start, charge-stop, charge-limit <percent>,
+                                          # vent-windows, close-windows, sentry-on, sentry-off
+lazytesla wake <vin>                      # wake a sleeping vehicle (gives up after 90s)
+```
+
+- `status` never wakes a vehicle. Details are fetched only for vehicles that are already
+  online; the others are reported with the details last seen and `"details_fresh": false`.
+- `run` prints one JSON object per line: `{"event":"status","message":...}` while it works,
+  then `{"event":"finished","ok":true|false,...}`. It wakes the vehicle if it has to.
+- Failures look like `{"ok":false,"error":"<code>","message":"..."}` with a non-zero exit
+  status. Codes: `config`, `noauth`, `auth`, `offline`, `http`, `api`, `store`, `error`.
+
+The UI and the headless commands can run at the same time: token refreshes and vehicle
+commands take a file lock in the config directory, so commands run one at a time.
 
 ## Vehicle commands (climate and lock)
 

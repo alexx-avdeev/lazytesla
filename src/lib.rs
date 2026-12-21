@@ -1,10 +1,12 @@
 pub mod api;
 pub mod app;
 pub mod auth;
+pub mod cli;
 pub mod command;
 pub mod config;
 pub mod error;
 pub mod help_menu;
+pub mod lock;
 pub mod store;
 pub mod tui;
 pub mod util;
