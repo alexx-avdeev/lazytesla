@@ -128,6 +128,8 @@ Tokens are stored at:
 
 Vehicle details are cached in memory. Switching vehicles shows cached data immediately; press `r` to fetch fresh data from the API.
 
+A refresh never wakes a car. A car that is online is read directly; a car that is asleep or offline shows what it last reported to Tesla, with the time it reported it.
+
 ## Headless commands
 
 For scripts and desktop widgets, `lazytesla` can run without the terminal UI. These print
@@ -141,8 +143,11 @@ lazytesla run <vin> lock                  # also: unlock, climate-on, climate-of
 lazytesla wake <vin>                      # wake a sleeping vehicle (gives up after 90s)
 ```
 
-- `status` never wakes a vehicle. Details are fetched only for vehicles that are already
-  online; the others are reported with the details last seen and `"details_fresh": false`.
+- `status` never wakes a vehicle. A car that is online is read directly. A car that is
+  asleep or offline is reported with what it last told Tesla (`vehicle_data_cached`),
+  which can be hours old; `details.fetched_at` is when the car reported it.
+  `details_source` says which you got: `live`, `cached` (Tesla's cache) or `saved`
+  (lazytesla's own last copy, when Tesla had nothing newer).
 - `run` prints one JSON object per line: `{"event":"status","message":...}` while it works,
   then `{"event":"finished","ok":true|false,...}`. It wakes the vehicle if it has to.
 - Failures look like `{"ok":false,"error":"<code>","message":"..."}` with a non-zero exit

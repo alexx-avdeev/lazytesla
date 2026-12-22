@@ -81,19 +81,38 @@ impl FleetApi {
         let mut details = HashMap::new();
 
         for vehicle in &vehicles {
-            match self
-                .fleet
-                .get_vehicle_data(&vehicle.vin, access_token)
-                .await
-            {
-                Ok(detail) => {
-                    details.insert(vehicle.vin.clone(), detail);
-                }
-                Err(_) => {}
+            if let Some(detail) = self.fetch_details(vehicle, access_token).await {
+                details.insert(vehicle.vin.clone(), detail);
             }
         }
 
         Ok(VehicleRefreshResult { vehicles, details })
+    }
+
+    /// Details for `vehicle` without ever waking it.
+    ///
+    /// A car the list reports as online is read directly. A car that is asleep or offline,
+    /// or whose read fails, is answered from what it last reported to Tesla
+    /// (`vehicle_data_cached`). `None` if neither has anything.
+    ///
+    /// Tesla's cache is only good for cars that are not online: for a car that is awake it
+    /// can lag the car by hours (seen 90 minutes behind a charging car), and a live read
+    /// does not refresh it.
+    pub async fn fetch_details(
+        &self,
+        vehicle: &Vehicle,
+        access_token: &str,
+    ) -> Option<VehicleDetails> {
+        if vehicle.state == "online"
+            && let Ok(details) = self.fleet.get_vehicle_data(&vehicle.vin, access_token).await
+        {
+            return Some(details);
+        }
+
+        self.fleet
+            .get_vehicle_data_cached(vehicle, access_token)
+            .await
+            .ok()
     }
 
     pub async fn fetch_vehicles(&self, config: &Config, access_token: &str) -> Result<Vec<Vehicle>> {

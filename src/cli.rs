@@ -45,7 +45,8 @@ Commands for `run`:
   vent-windows, close-windows
   sentry-on, sentry-off
 
-`status` never wakes a vehicle: a sleeping car is reported with the details last seen.
+`status` never wakes a vehicle. A car that is online is read directly; a sleeping car is
+reported with what it last told Tesla, which can be hours old.
 Sign in once with the terminal UI before using the headless commands.
 ";
 
@@ -179,36 +180,42 @@ async fn access_token(config: &Config) -> Result<String, CliError> {
 
 /// `lazytesla status`: every vehicle with its details, without waking any of them.
 ///
-/// Details are fetched only for vehicles the list reports as online. The rest come from
-/// the cache the TUI also uses, marked `details_fresh: false`.
+/// A car that is online is read directly. A car that is asleep or offline is answered from
+/// what it last reported to Tesla (`vehicle_data_cached`). Each vehicle says where its
+/// details came from in `details_source`: `live`, `cached` (Tesla's cache) or `saved`
+/// (our own last copy, when Tesla had nothing newer).
 pub async fn status(config: &Config) -> Result<Value, CliError> {
     let token = access_token(config).await?;
     let api = FleetApi::from_config(config)?;
     let vehicles = api.list_vehicles(config, &token).await?;
 
-    let mut fresh = HashMap::new();
-    for vehicle in vehicles.iter().filter(|v| v.state == "online") {
-        if let Ok(details) = api.fetch_vehicle_details(&vehicle.vin, &token).await {
-            fresh.insert(vehicle.vin.clone(), details);
+    let store = VehicleStore::new()?;
+    let saved = store.load().ok().flatten();
+    let saved_details = saved.as_ref().map(|c| c.details.clone()).unwrap_or_default();
+
+    let mut fetched = HashMap::new();
+    for vehicle in &vehicles {
+        let Some(mut details) = api.fetch_details(vehicle, &token).await else {
+            continue;
+        };
+        match saved_details.get(&vehicle.vin) {
+            // Our own last live read is newer than Tesla's cache: keep it.
+            Some(previous) if details.is_older_than(previous) => continue,
+            Some(previous) if details.cached => details.fill_missing_from(previous),
+            _ => {}
         }
+        fetched.insert(vehicle.vin.clone(), details);
     }
 
-    let store = VehicleStore::new()?;
-    let cached = store.load().ok().flatten();
-    let cached_details = cached.as_ref().map(|c| c.details.clone()).unwrap_or_default();
-    let report = build_status(&vehicles, &fresh, &cached_details);
+    let report = build_status(&vehicles, &fetched, &saved_details);
 
     if !vehicles.is_empty() {
-        let mut details = cached_details;
-        let refreshed = !fresh.is_empty();
-        details.extend(fresh);
+        let mut details = saved_details;
+        details.extend(fetched);
+        let details_refreshed_at = details.values().map(|d| d.fetched_at).max();
         let _ = store.save(&StoredVehicleCache {
-            selected_vehicle: cached.as_ref().map(|c| c.selected_vehicle).unwrap_or(0),
-            details_refreshed_at: if refreshed {
-                Some(Utc::now())
-            } else {
-                cached.as_ref().and_then(|c| c.details_refreshed_at)
-            },
+            selected_vehicle: saved.as_ref().map(|c| c.selected_vehicle).unwrap_or(0),
+            details_refreshed_at,
             vehicles,
             details,
             saved_at: Utc::now(),
@@ -218,22 +225,28 @@ pub async fn status(config: &Config) -> Result<Value, CliError> {
     Ok(report)
 }
 
-/// The `status` document: fresh details where there are any, else the cached ones.
+/// The `status` document: the details just fetched where there are any, else the saved ones.
 pub fn build_status(
     vehicles: &[Vehicle],
-    fresh: &HashMap<String, VehicleDetails>,
-    cached: &HashMap<String, VehicleDetails>,
+    fetched: &HashMap<String, VehicleDetails>,
+    saved: &HashMap<String, VehicleDetails>,
 ) -> Value {
     let vehicles: Vec<Value> = vehicles
         .iter()
         .map(|vehicle| {
-            let details = fresh.get(&vehicle.vin).or_else(|| cached.get(&vehicle.vin));
+            let (details, source) = match (fetched.get(&vehicle.vin), saved.get(&vehicle.vin)) {
+                (Some(details), _) if details.cached => (Some(details), "cached"),
+                (Some(details), _) => (Some(details), "live"),
+                (None, Some(details)) => (Some(details), "saved"),
+                (None, None) => (None, "none"),
+            };
             json!({
                 "vin": vehicle.vin,
                 "display_name": vehicle.display_name,
                 "state": vehicle.state,
                 "in_service": vehicle.in_service,
-                "details_fresh": fresh.contains_key(&vehicle.vin),
+                "details_source": source,
+                "details_fresh": source == "live",
                 "details": details,
             })
         })
@@ -435,31 +448,42 @@ mod tests {
     }
 
     #[test]
-    fn status_prefers_fresh_details_and_falls_back_to_cache() {
-        let awake = "5YJSA111111111111";
-        let asleep = "5YJSA222222222222";
-        let unknown = "5YJSA333333333333";
+    fn status_says_where_each_cars_details_came_from() {
+        let live = "5YJSA111111111111";
+        let cached = "5YJSA222222222222";
+        let saved_only = "5YJSA333333333333";
+        let unknown = "5YJSA444444444444";
         let vehicles = [
-            vehicle(awake, "online"),
-            vehicle(asleep, "asleep"),
+            vehicle(live, "online"),
+            vehicle(cached, "asleep"),
+            vehicle(saved_only, "offline"),
             vehicle(unknown, "asleep"),
         ];
-        let fresh = HashMap::from([(awake.to_string(), details(awake, 71))]);
-        let cached = HashMap::from([
-            (awake.to_string(), details(awake, 50)),
-            (asleep.to_string(), details(asleep, 64)),
+        let mut from_tesla_cache = details(cached, 64);
+        from_tesla_cache.cached = true;
+        let fetched = HashMap::from([
+            (live.to_string(), details(live, 71)),
+            (cached.to_string(), from_tesla_cache),
+        ]);
+        let saved = HashMap::from([
+            (live.to_string(), details(live, 50)),
+            (saved_only.to_string(), details(saved_only, 33)),
         ]);
 
-        let report = build_status(&vehicles, &fresh, &cached);
+        let report = build_status(&vehicles, &fetched, &saved);
         let list = report["vehicles"].as_array().unwrap();
 
         assert_eq!(report["ok"], true);
+        assert_eq!(list[0]["details_source"], "live");
         assert_eq!(list[0]["details_fresh"], true);
         assert_eq!(list[0]["details"]["battery_level"], 71);
+        assert_eq!(list[1]["details_source"], "cached");
         assert_eq!(list[1]["details_fresh"], false);
         assert_eq!(list[1]["details"]["battery_level"], 64);
-        assert_eq!(list[1]["state"], "asleep");
-        assert!(list[2]["details"].is_null());
+        assert_eq!(list[2]["details_source"], "saved");
+        assert_eq!(list[2]["details"]["battery_level"], 33);
+        assert_eq!(list[3]["details_source"], "none");
+        assert!(list[3]["details"].is_null());
     }
 
     #[test]
