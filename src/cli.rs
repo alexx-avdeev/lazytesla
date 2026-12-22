@@ -32,7 +32,7 @@ lazytesla - manage your Tesla from the terminal
 
 Usage:
   lazytesla                        Open the terminal UI
-  lazytesla status [--live]        Print every vehicle and its details as JSON
+  lazytesla status                 Print every vehicle and its details as JSON
   lazytesla run <vin> <command>    Send a command; prints JSON progress lines
   lazytesla wake <vin>             Wake a sleeping vehicle
   lazytesla --help | --version
@@ -45,8 +45,8 @@ Commands for `run`:
   vent-windows, close-windows
   sentry-on, sentry-off
 
-`status` never wakes a vehicle. It reports what each car last told Tesla, which can be
-hours old for a sleeping car; --live reads cars that are already online directly.
+`status` never wakes a vehicle. A car that is online is read directly; a sleeping car is
+reported with what it last told Tesla, which can be hours old.
 Sign in once with the terminal UI before using the headless commands.
 ";
 
@@ -56,10 +56,7 @@ pub enum Invocation {
     Tui,
     Help,
     Version,
-    Status {
-        /// Read cars that are online directly instead of from Tesla's cache.
-        live: bool,
-    },
+    Status,
     Wake { vin: String },
     Run { vin: String, command: VehicleCommand },
 }
@@ -73,13 +70,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation,
         None => Invocation::Tui,
         Some("-h" | "--help" | "help") => Invocation::Help,
         Some("-V" | "--version" | "version") => Invocation::Version,
-        Some("status") => {
-            let live = rest.clone().next() == Some("--live");
-            if live {
-                rest.next();
-            }
-            Invocation::Status { live }
-        }
+        Some("status") => Invocation::Status,
         Some("wake") => Invocation::Wake {
             vin: parse_vin(rest.next())?,
         },
@@ -189,11 +180,11 @@ async fn access_token(config: &Config) -> Result<String, CliError> {
 
 /// `lazytesla status`: every vehicle with its details, without waking any of them.
 ///
-/// Details are what each car last reported to Tesla (`vehicle_data_cached`), which is cheap
-/// and works while a car sleeps. With `live`, cars that are online are read directly
-/// instead. Each vehicle says where its details came from in `details_source`:
-/// `live`, `cached` (Tesla's cache) or `saved` (our own last copy, when Tesla had nothing).
-pub async fn status(config: &Config, live: bool) -> Result<Value, CliError> {
+/// A car that is online is read directly. A car that is asleep or offline is answered from
+/// what it last reported to Tesla (`vehicle_data_cached`). Each vehicle says where its
+/// details came from in `details_source`: `live`, `cached` (Tesla's cache) or `saved`
+/// (our own last copy, when Tesla had nothing newer).
+pub async fn status(config: &Config) -> Result<Value, CliError> {
     let token = access_token(config).await?;
     let api = FleetApi::from_config(config)?;
     let vehicles = api.list_vehicles(config, &token).await?;
@@ -204,12 +195,16 @@ pub async fn status(config: &Config, live: bool) -> Result<Value, CliError> {
 
     let mut fetched = HashMap::new();
     for vehicle in &vehicles {
-        if let Some(mut details) = api.fetch_details(vehicle, &token, live).await {
-            if let (true, Some(previous)) = (details.cached, saved_details.get(&vehicle.vin)) {
-                details.fill_missing_from(previous);
-            }
-            fetched.insert(vehicle.vin.clone(), details);
+        let Some(mut details) = api.fetch_details(vehicle, &token).await else {
+            continue;
+        };
+        match saved_details.get(&vehicle.vin) {
+            // Our own last live read is newer than Tesla's cache: keep it.
+            Some(previous) if details.is_older_than(previous) => continue,
+            Some(previous) if details.cached => details.fill_missing_from(previous),
+            _ => {}
         }
+        fetched.insert(vehicle.vin.clone(), details);
     }
 
     let report = build_status(&vehicles, &fetched, &saved_details);
@@ -418,14 +413,7 @@ mod tests {
 
     #[test]
     fn parses_headless_commands() {
-        assert_eq!(
-            parse_args(args(&["status"])),
-            Ok(Invocation::Status { live: false })
-        );
-        assert_eq!(
-            parse_args(args(&["status", "--live"])),
-            Ok(Invocation::Status { live: true })
-        );
+        assert_eq!(parse_args(args(&["status"])), Ok(Invocation::Status));
         assert_eq!(parse_args(args(&["--help"])), Ok(Invocation::Help));
         assert_eq!(
             parse_args(args(&["wake", "5yjsa111111111111"])),

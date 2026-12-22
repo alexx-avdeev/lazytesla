@@ -257,6 +257,12 @@ impl VehicleDetails {
         details
     }
 
+    /// Whether these cached details should give way to `previous`, the copy we already
+    /// have. Tesla's cache can be older than our own last live read of the car.
+    pub fn is_older_than(&self, previous: &Self) -> bool {
+        self.cached && self.fetched_at < previous.fetched_at
+    }
+
     /// Tesla's cache leaves out some of what a live read has (windows, odometer, the
     /// available temperature range). Keep the last known values for those.
     pub fn fill_missing_from(&mut self, previous: &Self) {
@@ -528,6 +534,9 @@ mod tests {
         previous.odometer = Some(12_345.0);
         previous.fd_window = Some(1);
         previous.battery_level = Some(10);
+        assert!(!details.is_older_than(&previous));
+        previous.fetched_at = details.fetched_at + chrono::Duration::minutes(5);
+        assert!(details.is_older_than(&previous));
         details.fill_missing_from(&previous);
 
         assert_eq!(details.odometer, Some(12_345.0));

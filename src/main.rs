@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
     };
 
     let ok = match invocation {
-        Invocation::Status { live } => print_result(cli::status(&config, live).await),
+        Invocation::Status => print_result(cli::status(&config).await),
         Invocation::Wake { vin } => print_result(cli::wake(&config, &vin).await),
         Invocation::Run { vin, command } => {
             cli::run(&config, &vin, command, &mut |line| println!("{line}")).await

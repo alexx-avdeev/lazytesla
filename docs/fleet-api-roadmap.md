@@ -73,7 +73,8 @@ updated or the command is routed through another domain.
    request / outcome type) so each later command is a few lines. Touches every existing
    command, so it goes in its own PR with no behaviour change.
 2. **Cheaper, safer reads.** Done. Refresh and `lazytesla status` read sleeping cars from
-   `vehicle_data_cached` and never wake them, and the `wake_up` loop has a timeout.
+   `vehicle_data_cached` and never wake them, and the `wake_up` loop has a timeout. Online
+   cars are still read live: Tesla's cache was seen 90 minutes behind a charging car.
 3. **Charging extras.** Charging amps, charge port open / close, and amps, charger power and
    time-to-full in the details pane.
 4. **Climate comfort.** Seat and steering wheel heat, climate keeper mode, max

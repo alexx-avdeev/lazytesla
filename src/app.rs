@@ -251,6 +251,7 @@ impl App {
                 let mut details = refresh.details;
                 for (vin, previous) in std::mem::take(&mut self.vehicle_details_cache) {
                     match details.get_mut(&vin) {
+                        Some(detail) if detail.is_older_than(&previous) => *detail = previous,
                         Some(detail) if detail.cached => detail.fill_missing_from(&previous),
                         Some(_) => {}
                         None => {
