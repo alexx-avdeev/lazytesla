@@ -232,6 +232,78 @@ async fn get_vehicle_data_parses_vehicle_state_name() {
 }
 
 #[tokio::test]
+async fn refresh_reads_a_sleeping_car_from_teslas_cache_without_touching_it() {
+    let server = MockServer::start().await;
+    mock_partner_token(&server).await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/1/partner_accounts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "response": { "account_id": "registered" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/1/vehicles"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "response": [{
+                "id_s": "1",
+                "vin": "5YJSA11111111111",
+                "display_name": "Cherry",
+                "state": "asleep",
+                "in_service": false
+            }],
+            "count": 1
+        })))
+        .mount(&server)
+        .await;
+
+    // A live read or a wake-up would be a bug: neither may be requested.
+    Mock::given(method("GET"))
+        .and(path("/api/1/vehicles/5YJSA11111111111/vehicle_data"))
+        .respond_with(ResponseTemplate::new(408))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/1/vehicles/5YJSA11111111111/wake_up"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/1/vehicles/5YJSA11111111111/vehicle_data_cached"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "response": {
+                "charge_state": { "battery_level": 64, "timestamp": 1_797_800_000_000_i64 },
+                "vehicle_state": { "locked": true, "sentry_mode": true },
+                "gui_settings": { "gui_temperature_units": "F" }
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let api = mock_fleet_api(&server);
+    let config = test_config(&server.uri(), Some("example.com"));
+
+    let refresh = api
+        .refresh_vehicles(&config, "user-token")
+        .await
+        .expect("refresh should use cached data");
+
+    let details = refresh.details.get("5YJSA11111111111").expect("cached details");
+    assert!(details.cached);
+    assert_eq!(details.display_name, "Cherry");
+    assert_eq!(details.state, "asleep");
+    assert_eq!(details.battery_level, Some(64));
+    assert_eq!(details.sentry_mode, Some(true));
+    assert_eq!(details.fetched_at.timestamp_millis(), 1_797_800_000_000);
+}
+
+#[tokio::test]
 async fn refresh_vehicles_fetches_details_for_each_vehicle() {
     let server = MockServer::start().await;
     mock_partner_token(&server).await;

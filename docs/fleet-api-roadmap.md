@@ -63,17 +63,17 @@ updated or the command is routed through another domain.
 - **Per-command boilerplate.** Each command has its own channel, request struct, outcome
   struct, send function and apply function across `src/app.rs` and `src/main.rs`, roughly
   150 lines per command. Adding 15 more this way is a lot of repeated code.
-- **`wake_up` retries forever.** `src/vehicle_command/fleet.rs` loops every 10 seconds with
-  no timeout, so a car that never wakes hangs the command.
-- **Every refresh uses `vehicle_data`,** which can wake the car and is the expensive read.
+- ~~**`wake_up` retries forever.**~~ Done: it gives up after 90 seconds.
+- ~~**Every refresh uses `vehicle_data`.**~~ Done: a refresh never wakes a car, and a car
+  that is asleep or offline is read from `vehicle_data_cached`.
 
 ## Draft plan
 
 1. **Refactor the command plumbing.** One generic command pipeline (single channel, one
    request / outcome type) so each later command is a few lines. Touches every existing
    command, so it goes in its own PR with no behaviour change.
-2. **Cheaper, safer reads.** Use `vehicle_data_cached` for refresh so the car is not woken,
-   and add a timeout to the `wake_up` loop.
+2. **Cheaper, safer reads.** Done. Refresh and `lazytesla status` read sleeping cars from
+   `vehicle_data_cached` and never wake them, and the `wake_up` loop has a timeout.
 3. **Charging extras.** Charging amps, charge port open / close, and amps, charger power and
    time-to-full in the details pane.
 4. **Climate comfort.** Seat and steering wheel heat, climate keeper mode, max

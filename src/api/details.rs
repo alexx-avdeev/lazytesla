@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::api::temperature;
+use crate::api::vehicles::Vehicle;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VehicleDetails {
@@ -43,6 +44,10 @@ pub struct VehicleDetails {
     pub min_avail_temp_celsius: Option<f64>,
     pub max_avail_temp_celsius: Option<f64>,
     pub temperature_units: Option<String>,
+    /// True when this came from Tesla's cache (`vehicle_data_cached`) rather than from the
+    /// car itself. `fetched_at` is then when the car last reported, not when we asked.
+    #[serde(default)]
+    pub cached: bool,
     pub fetched_at: DateTime<Utc>,
 }
 
@@ -53,6 +58,8 @@ pub struct VehicleDataResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct VehicleDataRaw {
+    /// Missing from `vehicle_data_cached`, which returns only the state blocks.
+    #[serde(default)]
     pub vin: String,
     #[serde(default)]
     pub display_name: Option<String>,
@@ -72,6 +79,9 @@ pub struct VehicleDataRaw {
 
 #[derive(Debug, Deserialize)]
 pub struct ChargeStateRaw {
+    /// When the car reported this block, in milliseconds since the epoch.
+    #[serde(default)]
+    pub timestamp: Option<i64>,
     #[serde(default)]
     pub battery_level: Option<u8>,
     #[serde(default)]
@@ -219,8 +229,48 @@ impl VehicleDetails {
                 .gui_settings
                 .as_ref()
                 .and_then(|g| g.gui_temperature_units.clone()),
+            cached: false,
             fetched_at: Utc::now(),
         }
+    }
+
+    /// Details from a `vehicle_data_cached` response: what the car last reported to Tesla.
+    ///
+    /// That response has no identity or connectivity fields, so those come from `vehicle`
+    /// (the vehicle list). `fetched_at` is the time the car reported, so the age is honest.
+    pub fn from_cached(raw: VehicleDataRaw, vehicle: &Vehicle) -> Self {
+        let reported_at = raw
+            .charge_state
+            .as_ref()
+            .and_then(|c| c.timestamp)
+            .and_then(DateTime::<Utc>::from_timestamp_millis);
+
+        let mut details = Self::from_raw(raw);
+        details.vin = vehicle.vin.clone();
+        details.display_name = vehicle.display_name.clone();
+        details.state = vehicle.state.clone();
+        details.in_service = vehicle.in_service;
+        details.cached = true;
+        if let Some(reported_at) = reported_at {
+            details.fetched_at = reported_at;
+        }
+        details
+    }
+
+    /// Tesla's cache leaves out some of what a live read has (windows, odometer, the
+    /// available temperature range). Keep the last known values for those.
+    pub fn fill_missing_from(&mut self, previous: &Self) {
+        self.fd_window = self.fd_window.or(previous.fd_window);
+        self.fp_window = self.fp_window.or(previous.fp_window);
+        self.rd_window = self.rd_window.or(previous.rd_window);
+        self.rp_window = self.rp_window.or(previous.rp_window);
+        self.odometer = self.odometer.or(previous.odometer);
+        self.min_avail_temp_celsius = self
+            .min_avail_temp_celsius
+            .or(previous.min_avail_temp_celsius);
+        self.max_avail_temp_celsius = self
+            .max_avail_temp_celsius
+            .or(previous.max_avail_temp_celsius);
     }
 
     pub fn display_temperature_unit(&self) -> &'static str {
@@ -445,6 +495,44 @@ mod tests {
         assert_eq!(details.fp_window, Some(1));
         assert_eq!(details.any_window_open(), Some(true));
         assert_eq!(details.windows_status_label(), Some("open"));
+    }
+
+    #[test]
+    fn cached_details_take_identity_from_the_vehicle_list_and_keep_the_report_time() {
+        let raw: VehicleDataRaw = serde_json::from_value(serde_json::json!({
+            "charge_state": { "battery_level": 64, "timestamp": 1_797_800_000_000_i64 },
+            "vehicle_state": { "locked": true, "sentry_mode": false },
+            "climate_state": { "inside_temp": 20.0 },
+            "gui_settings": { "gui_temperature_units": "C" }
+        }))
+        .unwrap();
+        let vehicle = crate::api::Vehicle {
+            id: "1".into(),
+            vin: "5YJ3E1EA1JF000001".into(),
+            display_name: "Cherry".into(),
+            state: "asleep".into(),
+            in_service: false,
+        };
+
+        let mut details = VehicleDetails::from_cached(raw, &vehicle);
+
+        assert!(details.cached);
+        assert_eq!(details.vin, "5YJ3E1EA1JF000001");
+        assert_eq!(details.display_name, "Cherry");
+        assert_eq!(details.state, "asleep");
+        assert_eq!(details.battery_level, Some(64));
+        assert_eq!(details.fetched_at.timestamp_millis(), 1_797_800_000_000);
+        assert_eq!(details.odometer, None);
+
+        let mut previous = details.clone();
+        previous.odometer = Some(12_345.0);
+        previous.fd_window = Some(1);
+        previous.battery_level = Some(10);
+        details.fill_missing_from(&previous);
+
+        assert_eq!(details.odometer, Some(12_345.0));
+        assert_eq!(details.fd_window, Some(1));
+        assert_eq!(details.battery_level, Some(64));
     }
 
     #[test]

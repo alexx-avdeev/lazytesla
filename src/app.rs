@@ -246,8 +246,23 @@ impl App {
                     self.selected_vehicle = 0;
                 }
 
+                // Tesla's cache lacks a few fields, and a car can have no details at all
+                // this time: keep what was known rather than blanking it.
+                let mut details = refresh.details;
+                for (vin, previous) in std::mem::take(&mut self.vehicle_details_cache) {
+                    match details.get_mut(&vin) {
+                        Some(detail) if detail.cached => detail.fill_missing_from(&previous),
+                        Some(_) => {}
+                        None => {
+                            if refresh.vehicles.iter().any(|vehicle| vehicle.vin == vin) {
+                                details.insert(vin, previous);
+                            }
+                        }
+                    }
+                }
+
                 self.vehicles = refresh.vehicles;
-                self.vehicle_details_cache = refresh.details;
+                self.vehicle_details_cache = details;
                 self.details_refreshed_at = self
                     .vehicle_details_cache
                     .values()
@@ -978,6 +993,7 @@ mod tests {
             min_avail_temp_celsius: None,
             max_avail_temp_celsius: None,
             temperature_units: Some("F".into()),
+            cached: false,
             fetched_at,
         };
 
@@ -1099,6 +1115,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1143,6 +1160,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1186,6 +1204,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1230,6 +1249,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1273,6 +1293,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1327,6 +1348,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1369,6 +1391,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1418,6 +1441,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -1500,6 +1524,7 @@ mod tests {
                 min_avail_temp_celsius: Some(15.0),
                 max_avail_temp_celsius: Some(28.0),
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1545,6 +1570,7 @@ mod tests {
                 min_avail_temp_celsius: Some(15.0),
                 max_avail_temp_celsius: Some(28.0),
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1598,6 +1624,7 @@ mod tests {
                 min_avail_temp_celsius: Some(15.0),
                 max_avail_temp_celsius: Some(28.0),
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1642,6 +1669,7 @@ mod tests {
                 min_avail_temp_celsius: Some(15.0),
                 max_avail_temp_celsius: Some(28.0),
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1686,6 +1714,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1730,6 +1759,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1774,6 +1804,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1820,6 +1851,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1864,6 +1896,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1915,6 +1948,7 @@ mod tests {
                 min_avail_temp_celsius: Some(15.0),
                 max_avail_temp_celsius: Some(28.0),
                 temperature_units: Some("F".into()),
+                cached: false,
                 fetched_at,
             },
         );
@@ -1973,6 +2007,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );
@@ -2056,6 +2091,7 @@ mod tests {
                 min_avail_temp_celsius: None,
                 max_avail_temp_celsius: None,
                 temperature_units: None,
+                cached: false,
                 fetched_at,
             },
         );

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::debug_curl;
-use crate::api::details::{VehicleDataResponse, VehicleDetails};
+use crate::api::details::{VehicleDataRaw, VehicleDataResponse, VehicleDetails};
 use crate::api::vehicles::{Vehicle, VehiclesResponse};
 use crate::config::Config;
 use crate::error::{AppError, Result};
@@ -103,8 +103,32 @@ impl FleetClient {
         Err(AppError::Api(format!("{message}: {body}")))
     }
 
+    /// A live read from the car. Fails (408) when the car is asleep; never wakes it.
     pub async fn get_vehicle_data(&self, vin: &str, access_token: &str) -> Result<VehicleDetails> {
-        let url = format!("{}/api/1/vehicles/{vin}/vehicle_data", self.base_url);
+        self.get_vehicle_data_from(vin, "vehicle_data", access_token)
+            .await
+            .map(VehicleDetails::from_raw)
+    }
+
+    /// What `vehicle` last reported to Tesla, without contacting the car. Works while the
+    /// car is asleep or offline, and can be hours old.
+    pub async fn get_vehicle_data_cached(
+        &self,
+        vehicle: &Vehicle,
+        access_token: &str,
+    ) -> Result<VehicleDetails> {
+        self.get_vehicle_data_from(&vehicle.vin, "vehicle_data_cached", access_token)
+            .await
+            .map(|raw| VehicleDetails::from_cached(raw, vehicle))
+    }
+
+    async fn get_vehicle_data_from(
+        &self,
+        vin: &str,
+        endpoint: &str,
+        access_token: &str,
+    ) -> Result<VehicleDataRaw> {
+        let url = format!("{}/api/1/vehicles/{vin}/{endpoint}", self.base_url);
         let auth = format!("Bearer {access_token}");
         debug_curl::log_get(
             &url,
@@ -135,7 +159,7 @@ impl FleetClient {
             AppError::Api(format!("failed to parse vehicle data response: {err}: {body}"))
         })?;
 
-        Ok(VehicleDetails::from_raw(parsed.response))
+        Ok(parsed.response)
     }
 
     pub async fn send_command(
