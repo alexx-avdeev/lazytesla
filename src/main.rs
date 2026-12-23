@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lazytesla::api::VehicleRefreshResult;
 use lazytesla::app::{refresh_vehicles, App, Screen};
@@ -85,6 +85,10 @@ fn print_result(result: std::result::Result<serde_json::Value, CliError>) -> boo
     }
 }
 
+/// A car takes up to a minute to act on a command (a new charging current ramps in from
+/// 0 A), so the details are read again this long after a command succeeds.
+const SETTLE_REFRESH_DELAYS: [Duration; 2] = [Duration::from_secs(20), Duration::from_secs(60)];
+
 async fn run_tui(config: Config) -> Result<()> {
 
     let mut terminal = ratatui::init();
@@ -109,6 +113,9 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
         request_vehicle_refresh(&mut app, channels.refresh_tx.clone());
     }
 
+    // Follow-up refreshes owed after the last successful command, soonest first.
+    let mut settle_refreshes: Vec<Instant> = Vec::new();
+
     loop {
         app.tick_spinner();
         terminal.draw(|frame| tui::draw(frame, &app))?;
@@ -131,7 +138,19 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
         }
 
         while let Ok(event) = command_rx.try_recv() {
+            if matches!(&event, CommandEvent::Finished(outcome) if outcome.result.is_ok()) {
+                let now = Instant::now();
+                settle_refreshes = SETTLE_REFRESH_DELAYS.iter().map(|delay| now + *delay).collect();
+            }
             app.apply_command_event(event);
+        }
+
+        if settle_refreshes.first().is_some_and(|due| *due <= Instant::now())
+            && !app.shows_spinner()
+            && !app.is_modal_open()
+        {
+            settle_refreshes.remove(0);
+            request_vehicle_refresh(&mut app, channels.refresh_tx.clone());
         }
 
         if event::poll(Duration::from_millis(100))? {
