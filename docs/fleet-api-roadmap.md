@@ -8,19 +8,20 @@ draft plan for closing the gap. Written 2026-12-20 from Tesla's endpoint documen
 - <https://developer.tesla.com/docs/fleet-api/endpoints/charging-endpoints> (3 endpoints)
 - <https://developer.tesla.com/docs/fleet-api/endpoints/user-endpoints> (3 endpoints)
 
-lazytesla uses 5 of those endpoints and 9 of the 72 vehicle commands.
+lazytesla uses 6 of those endpoints and 13 of the 72 vehicle commands.
 
 ## Implemented today
 
 | Area | What | Status |
 |---|---|---|
-| Endpoints | vehicle list, `vehicle_data`, `wake_up`, `signed_command`, partner registration | on `master` |
+| Endpoints | vehicle list, `vehicle_data`, `vehicle_data_cached`, `wake_up`, `signed_command`, partner registration | on `master` |
 | Climate | `auto_conditioning_start` / `auto_conditioning_stop`, `set_temps` | on `master` |
 | Charging | `set_charge_limit` | on `master` |
-| Charging | `charge_start` / `charge_stop`, restart of a `Complete` session | PR #10 |
+| Charging | `charge_start` / `charge_stop`, restart of a `Complete` session | on `master` |
+| Charging | `set_charging_amps`, `charge_port_door_open` / `charge_port_door_close` | on `master` |
 | Access | `door_lock` / `door_unlock` | on `master` |
 | Body | `window_control` (vent / close) | on `master` |
-| Security | `set_sentry_mode` | written, not yet in a PR |
+| Security | `set_sentry_mode` | on `master` |
 
 OAuth scopes requested (`src/config.rs`):
 `openid offline_access user_data vehicle_device_data vehicle_cmds vehicle_charging_cmds`.
@@ -34,12 +35,12 @@ updated or the command is routed through another domain.
 
 | Group | Commands or endpoints | Native ready | Notes |
 |---|---|---|---|
-| Charging | `set_charging_amps`, `charge_port_door_open` / `charge_port_door_close`, `charge_max_range` / `charge_standard` | Yes for the first three; not checked for the last two | Same shape as the charge limit |
+| Charging | `charge_max_range` / `charge_standard` | Not checked | Same shape as the charge limit |
 | Charge and precondition schedules | `add_charge_schedule` / `remove_charge_schedule`, `add_precondition_schedule` / `remove_precondition_schedule` | Yes | Needs a list/edit screen. `set_scheduled_charging` and `set_scheduled_departure` are discouraged since firmware 2024.26 |
 | Climate comfort | `remote_seat_heater_request`, `remote_seat_cooler_request`, `remote_auto_seat_climate_request`, steering wheel heat commands, `set_climate_keeper_mode` (Off / Keep / Dog / Camp), `set_preconditioning_max`, `set_bioweapon_mode`, `set_cabin_overheat_protection`, `set_cop_temp` | Yes | Seat and wheel heat only work while climate or climate keeper is on |
 | Body and access | `actuate_trunk` (front / rear), `flash_lights`, `honk_horn`, `sun_roof_control`, `trigger_homelink`, `remote_start_drive`, `remote_boombox` | Flash, honk, sunroof and HomeLink yes; trunk, remote start and boombox are not in `car_server.proto` | Trunk and remote start likely go through the security-controller (VCSEC) messages; to be confirmed |
 | Software | `schedule_software_update`, `cancel_software_update`, `release_notes` | Yes for the two commands | `release_notes` is a plain GET |
-| Read-only info | `vehicle_data_cached`, `nearby_charging_sites`, `recent_alerts`, `service_data`, `mobile_enabled`, `fleet_status` | n/a | `vehicle_data_cached` never wakes the car |
+| Read-only info | `nearby_charging_sites`, `recent_alerts`, `service_data`, `mobile_enabled`, `fleet_status` | n/a | |
 | Charging history | `charging_history`, `charging_invoice` | n/a | `charging_sessions` is for business fleets only |
 | Media | `media_toggle_playback`, next / previous track and favourite, `adjust_volume`, volume up / down | Yes | `adjust_volume` needs someone in the car |
 | Navigation | `navigation_request`, `navigation_gps_request`, `navigation_sc_request`, `navigation_waypoints_request` | Not in `car_server.proto` | Proxy-only unless the proto is updated |
@@ -60,22 +61,20 @@ updated or the command is routed through another domain.
 
 ## Things found in the code that affect the plan
 
-- **Per-command boilerplate.** Each command has its own channel, request struct, outcome
-  struct, send function and apply function across `src/app.rs` and `src/main.rs`, roughly
-  150 lines per command. Adding 15 more this way is a lot of repeated code.
+- ~~**Per-command boilerplate.**~~ Done: one command pipeline in `src/command.rs`.
 - ~~**`wake_up` retries forever.**~~ Done: it gives up after 90 seconds.
 - ~~**Every refresh uses `vehicle_data`.**~~ Done: a refresh never wakes a car, and a car
   that is asleep or offline is read from `vehicle_data_cached`.
 
 ## Draft plan
 
-1. **Refactor the command plumbing.** One generic command pipeline (single channel, one
+1. **Refactor the command plumbing.** Done. One generic command pipeline (single channel, one
    request / outcome type) so each later command is a few lines. Touches every existing
    command, so it goes in its own PR with no behaviour change.
 2. **Cheaper, safer reads.** Done. Refresh and `lazytesla status` read sleeping cars from
    `vehicle_data_cached` and never wake them, and the `wake_up` loop has a timeout. Online
    cars are still read live: Tesla's cache was seen 90 minutes behind a charging car.
-3. **Charging extras.** Charging amps, charge port open / close, and amps, charger power and
+3. **Charging extras.** Done. Charging amps, charge port open / close, and amps, charger power and
    time-to-full in the details pane.
 4. **Climate comfort.** Seat and steering wheel heat, climate keeper mode, max
    preconditioning, cabin overheat protection.
@@ -85,7 +84,8 @@ updated or the command is routed through another domain.
 7. **Later or skip.** Charging history, alerts, media, navigation, PIN modes, sharing,
    telemetry.
 
-Sentry Mode is already written and would land as its own PR before step 1.
+Sentry Mode landed as its own PR, along with headless `status`, `run` and `wake` commands
+for the desktop widget.
 
 ## Decisions needed
 

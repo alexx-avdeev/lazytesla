@@ -5,7 +5,8 @@ use crate::vehicle_command::proto::car_server::{
     action::ActionMsg,
     charging_start_stop_action::ChargingAction,
     vehicle_action::VehicleActionMsg,
-    Action, ChargingSetLimitAction, ChargingStartStopAction, VehicleAction, Void,
+    Action, ChargePortDoorClose, ChargePortDoorOpen, ChargingSetLimitAction,
+    ChargingStartStopAction, SetChargingAmpsAction, VehicleAction, Void,
 };
 
 pub fn build_set_charge_limit_action(percent: i32) -> Result<Vec<u8>> {
@@ -14,6 +15,31 @@ pub fn build_set_charge_limit_action(percent: i32) -> Result<Vec<u8>> {
             vehicle_action_msg: Some(VehicleActionMsg::ChargingSetLimitAction(
                 ChargingSetLimitAction { percent },
             )),
+        })),
+    };
+    let mut buf = Vec::new();
+    action.encode(&mut buf)?;
+    Ok(buf)
+}
+
+pub fn build_set_charging_amps_action(charging_amps: i32) -> Result<Vec<u8>> {
+    encode_vehicle_action(VehicleActionMsg::SetChargingAmpsAction(
+        SetChargingAmpsAction { charging_amps },
+    ))
+}
+
+pub fn build_charge_port_action(open: bool) -> Result<Vec<u8>> {
+    encode_vehicle_action(if open {
+        VehicleActionMsg::ChargePortDoorOpen(ChargePortDoorOpen {})
+    } else {
+        VehicleActionMsg::ChargePortDoorClose(ChargePortDoorClose {})
+    })
+}
+
+fn encode_vehicle_action(message: VehicleActionMsg) -> Result<Vec<u8>> {
+    let action = Action {
+        action_msg: Some(ActionMsg::VehicleAction(VehicleAction {
+            vehicle_action_msg: Some(message),
         })),
     };
     let mut buf = Vec::new();
@@ -61,6 +87,40 @@ mod tests {
             }
             other => panic!("unexpected action msg: {other:?}"),
         }
+    }
+
+    fn decode_vehicle_action(payload: &[u8]) -> VehicleActionMsg {
+        match Action::decode(payload).expect("decode").action_msg {
+            Some(ActionMsg::VehicleAction(vehicle_action)) => {
+                vehicle_action.vehicle_action_msg.expect("vehicle action")
+            }
+            other => panic!("unexpected action msg: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_charging_amps_marshals_set_charging_amps_action() {
+        let payload = build_set_charging_amps_action(16).expect("marshal amps");
+        match decode_vehicle_action(&payload) {
+            VehicleActionMsg::SetChargingAmpsAction(action) => {
+                assert_eq!(action.charging_amps, 16);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn charge_port_marshals_open_and_close_actions() {
+        let open = build_charge_port_action(true).expect("marshal open");
+        assert!(matches!(
+            decode_vehicle_action(&open),
+            VehicleActionMsg::ChargePortDoorOpen(_)
+        ));
+        let close = build_charge_port_action(false).expect("marshal close");
+        assert!(matches!(
+            decode_vehicle_action(&close),
+            VehicleActionMsg::ChargePortDoorClose(_)
+        ));
     }
 
     #[test]

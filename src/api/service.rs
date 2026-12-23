@@ -7,7 +7,7 @@ use crate::api::commands::{
     charge_session_complete_message, is_actively_charging, is_already_set_reason,
     is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
     parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
-    SentryAction, WindowAction,
+    ChargePortAction, SentryAction, WindowAction,
 };
 use serde_json::json;
 use crate::api::details::VehicleDetails;
@@ -220,6 +220,53 @@ impl FleetApi {
                 access_token,
                 self.proxy_configured,
                 json!({ "percent": percent }),
+            )
+            .await
+    }
+
+    pub async fn send_charging_amps_command(
+        &mut self,
+        vin: &str,
+        amps: u8,
+        access_token: &str,
+    ) -> Result<()> {
+        if let Some(vcp) = &mut self.vcp {
+            return vcp
+                .set_charging_amps(vin, access_token, amps)
+                .await
+                .map_err(map_vehicle_command_error);
+        }
+
+        self.command
+            .send_command_with_body(
+                vin,
+                "set_charging_amps",
+                access_token,
+                self.proxy_configured,
+                json!({ "charging_amps": amps }),
+            )
+            .await
+    }
+
+    pub async fn send_charge_port_command(
+        &mut self,
+        vin: &str,
+        action: ChargePortAction,
+        access_token: &str,
+    ) -> Result<()> {
+        if let Some(vcp) = &mut self.vcp {
+            return vcp
+                .set_charge_port(vin, access_token, action.port_open())
+                .await
+                .map_err(map_vehicle_command_error);
+        }
+
+        self.command
+            .send_command(
+                vin,
+                action.command_name(),
+                access_token,
+                self.proxy_configured,
             )
             .await
     }

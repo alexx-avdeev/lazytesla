@@ -7,6 +7,8 @@ pub enum HomeCommand {
     ClimateToggle,
     SetTemp,
     SetChargeLimit,
+    SetChargingAmps,
+    ChargePortToggle,
     LockToggle,
     WindowToggle,
     SentryToggle,
@@ -54,6 +56,16 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         keys: "b",
         description: "Set charge limit",
         command: HomeCommand::SetChargeLimit,
+    },
+    HelpEntry {
+        keys: "a",
+        description: "Set charging current (amps)",
+        command: HomeCommand::SetChargingAmps,
+    },
+    HelpEntry {
+        keys: "p",
+        description: "Open or close the charge port",
+        command: HomeCommand::ChargePortToggle,
     },
     HelpEntry {
         keys: "Alt+c",

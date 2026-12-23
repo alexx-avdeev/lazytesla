@@ -21,6 +21,24 @@ pub struct VehicleDetails {
     pub charge_limit_soc_min: Option<u8>,
     #[serde(default)]
     pub charge_limit_soc_max: Option<u8>,
+    /// Charging current the car is set to draw, in amps.
+    #[serde(default)]
+    pub charging_amps: Option<u8>,
+    /// Most the car can ask for on the current connection, in amps.
+    #[serde(default)]
+    pub charging_amps_max: Option<u8>,
+    /// Current actually flowing, in amps.
+    #[serde(default)]
+    pub charger_actual_current: Option<i32>,
+    #[serde(default)]
+    pub charger_voltage: Option<i32>,
+    /// Charger power in kW.
+    #[serde(default)]
+    pub charger_power: Option<f64>,
+    #[serde(default)]
+    pub minutes_to_full_charge: Option<i32>,
+    #[serde(default)]
+    pub charge_port_door_open: Option<bool>,
     pub locked: Option<bool>,
     /// Front driver window state from vehicle_data (0 = closed, >0 = open).
     #[serde(default)]
@@ -97,6 +115,24 @@ pub struct ChargeStateRaw {
     pub charge_limit_soc_min: Option<u8>,
     #[serde(default)]
     pub charge_limit_soc_max: Option<u8>,
+    /// Amps the car is set to draw. Older firmware reports only `charge_amps`.
+    #[serde(default)]
+    pub charge_current_request: Option<i32>,
+    #[serde(default)]
+    pub charge_amps: Option<i32>,
+    #[serde(default)]
+    pub charge_current_request_max: Option<i32>,
+    #[serde(default)]
+    pub charger_actual_current: Option<i32>,
+    #[serde(default)]
+    pub charger_voltage: Option<i32>,
+    /// kW.
+    #[serde(default)]
+    pub charger_power: Option<f64>,
+    #[serde(default)]
+    pub minutes_to_full_charge: Option<i32>,
+    #[serde(default)]
+    pub charge_port_door_open: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,6 +213,30 @@ impl VehicleDetails {
                 .charge_state
                 .as_ref()
                 .and_then(|c| c.charge_limit_soc_max),
+            charging_amps: raw
+                .charge_state
+                .as_ref()
+                .and_then(|c| c.charge_current_request.or(c.charge_amps))
+                .and_then(|amps| u8::try_from(amps).ok()),
+            charging_amps_max: raw
+                .charge_state
+                .as_ref()
+                .and_then(|c| c.charge_current_request_max)
+                .and_then(|amps| u8::try_from(amps).ok()),
+            charger_actual_current: raw
+                .charge_state
+                .as_ref()
+                .and_then(|c| c.charger_actual_current),
+            charger_voltage: raw.charge_state.as_ref().and_then(|c| c.charger_voltage),
+            charger_power: raw.charge_state.as_ref().and_then(|c| c.charger_power),
+            minutes_to_full_charge: raw
+                .charge_state
+                .as_ref()
+                .and_then(|c| c.minutes_to_full_charge),
+            charge_port_door_open: raw
+                .charge_state
+                .as_ref()
+                .and_then(|c| c.charge_port_door_open),
             locked: raw.vehicle_state.as_ref().and_then(|v| v.locked),
             fd_window: raw.vehicle_state.as_ref().and_then(|v| v.fd_window),
             fp_window: raw.vehicle_state.as_ref().and_then(|v| v.fp_window),
@@ -306,6 +366,10 @@ impl VehicleDetails {
         )
     }
 
+    pub fn charging_amps_bounds(&self) -> crate::api::charging_amps::ChargingAmpsBounds {
+        crate::api::charging_amps::resolve_charging_amps_bounds(self.charging_amps_max)
+    }
+
     /// Whether any reported window is open. `None` if no window data is available.
     pub fn any_window_open(&self) -> Option<bool> {
         let states = [self.fd_window, self.fp_window, self.rd_window, self.rp_window];
@@ -369,6 +433,44 @@ fn convert_temp_for_setting(celsius: Option<f64>, gui_units: Option<&str>) -> Op
 #[cfg(test)]
 mod tests {
     use super::{temperature, VehicleDataRaw, VehicleDetails};
+
+    #[test]
+    fn reads_charging_current_power_and_port_state() {
+        let raw: VehicleDataRaw = serde_json::from_value(serde_json::json!({
+            "vin": "5YJSA11111111111",
+            "charge_state": {
+                "charge_amps": 32,
+                "charge_current_request": 32,
+                "charge_current_request_max": 48,
+                "charger_actual_current": 31,
+                "charger_voltage": 241,
+                "charger_power": 7,
+                "minutes_to_full_charge": 95,
+                "charge_port_door_open": true
+            }
+        }))
+        .expect("raw");
+        let details = VehicleDetails::from_raw(raw);
+
+        assert_eq!(details.charging_amps, Some(32));
+        assert_eq!(details.charging_amps_max, Some(48));
+        assert_eq!(details.charger_actual_current, Some(31));
+        assert_eq!(details.charger_voltage, Some(241));
+        assert_eq!(details.charger_power, Some(7.0));
+        assert_eq!(details.minutes_to_full_charge, Some(95));
+        assert_eq!(details.charge_port_door_open, Some(true));
+        assert_eq!(details.charging_amps_bounds().max, 48);
+    }
+
+    #[test]
+    fn falls_back_to_charge_amps_when_the_request_field_is_missing() {
+        let raw: VehicleDataRaw = serde_json::from_value(serde_json::json!({
+            "vin": "5YJSA11111111111",
+            "charge_state": { "charge_amps": 16 }
+        }))
+        .expect("raw");
+        assert_eq!(VehicleDetails::from_raw(raw).charging_amps, Some(16));
+    }
 
     #[test]
     fn keeps_celsius_when_gui_uses_c() {

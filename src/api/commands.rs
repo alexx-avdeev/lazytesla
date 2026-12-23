@@ -237,6 +237,37 @@ impl SentryAction {
     }
 }
 
+/// Fleet `charge_port_door_open` / `charge_port_door_close` commands.
+///
+/// With a cable plugged in, opening the port unlocks the connector instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargePortAction {
+    Open,
+    Close,
+}
+
+impl ChargePortAction {
+    pub fn command_name(self) -> &'static str {
+        match self {
+            Self::Open => "charge_port_door_open",
+            Self::Close => "charge_port_door_close",
+        }
+    }
+
+    pub fn port_open(self) -> bool {
+        matches!(self, Self::Open)
+    }
+
+    /// If the port is open, close it; otherwise open.
+    pub fn from_port_open(port_open: Option<bool>) -> Self {
+        if port_open == Some(true) {
+            Self::Close
+        } else {
+            Self::Open
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -244,6 +275,14 @@ mod tests {
         is_charge_session_complete_reason, nudge_charge_limit_percent, parse_charge_already_active,
         ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction, SentryAction, WindowAction,
     };
+
+    #[test]
+    fn from_port_open_closes_only_a_known_open_port() {
+        use super::ChargePortAction;
+        assert_eq!(ChargePortAction::from_port_open(Some(true)), ChargePortAction::Close);
+        assert_eq!(ChargePortAction::from_port_open(Some(false)), ChargePortAction::Open);
+        assert_eq!(ChargePortAction::from_port_open(None), ChargePortAction::Open);
+    }
 
     #[test]
     fn from_sentry_on_enables_when_off_or_unknown() {

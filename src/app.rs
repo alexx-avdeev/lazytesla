@@ -5,13 +5,16 @@ use chrono::{DateTime, Utc};
 use crate::api::{
     celsius_to_setting_display,
     clamp_charge_limit,
+    clamp_charging_amps,
     clamp_setting_display,
     format_temp,
     parse_charge_limit,
+    parse_charging_amps,
     parse_display_temperature,
     round_celsius_for_api,
     ChargeAction,
     ChargeAlreadyActive,
+    ChargePortAction,
     ClimateAction,
     FleetApi,
     LockAction,
@@ -68,6 +71,7 @@ pub struct App {
     pub refresh_spinner_frame: usize,
     pub temp_input: Option<String>,
     pub charge_limit_input: Option<String>,
+    pub charging_amps_input: Option<String>,
     /// Selected index in the `?` help modal; `None` when closed.
     pub help_selection: Option<usize>,
     pending_commands: u32,
@@ -97,6 +101,7 @@ impl App {
             refresh_spinner_frame: 0,
             temp_input: None,
             charge_limit_input: None,
+            charging_amps_input: None,
             help_selection: None,
             pending_commands: 0,
             config,
@@ -386,6 +391,19 @@ impl App {
         )))
     }
 
+    pub fn charge_port_toggle_request(&self) -> Option<CommandRequest> {
+        if self.is_modal_open() {
+            return None;
+        }
+
+        let port_open = self
+            .selected_vehicle_details()
+            .and_then(|details| details.charge_port_door_open);
+        self.command_request(VehicleCommand::ChargePort(
+            ChargePortAction::from_port_open(port_open),
+        ))
+    }
+
     pub fn charge_toggle_request(&self) -> Option<CommandRequest> {
         if self.is_modal_open() {
             return None;
@@ -542,6 +560,21 @@ impl App {
                 }
                 format!("Charge limit set to {percent}%")
             }
+            VehicleCommand::SetChargingAmps { amps } => {
+                if let Some(details) = cached.as_mut() {
+                    details.charging_amps = Some(amps);
+                }
+                format!("Charging current set to {amps} A")
+            }
+            VehicleCommand::ChargePort(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.charge_port_door_open = Some(action.port_open());
+                }
+                match action {
+                    ChargePortAction::Open => "Charge port opened".into(),
+                    ChargePortAction::Close => "Charge port closed".into(),
+                }
+            }
         }
     }
 
@@ -553,12 +586,19 @@ impl App {
         self.charge_limit_input.is_some()
     }
 
+    pub fn is_editing_charging_amps(&self) -> bool {
+        self.charging_amps_input.is_some()
+    }
+
     pub fn is_help_open(&self) -> bool {
         self.help_selection.is_some()
     }
 
     pub fn is_modal_open(&self) -> bool {
-        self.is_editing_temp() || self.is_editing_charge_limit() || self.is_help_open()
+        self.is_editing_temp()
+            || self.is_editing_charge_limit()
+            || self.is_editing_charging_amps()
+            || self.is_help_open()
     }
 
     pub fn open_help(&mut self) {
@@ -633,6 +673,88 @@ impl App {
         let default = details.charge_limit_soc.unwrap_or(80);
         self.charge_limit_input = Some(default.to_string());
         self.status_message.clear();
+    }
+
+    pub fn begin_charging_amps_input(&mut self) {
+        if self.is_modal_open() {
+            return;
+        }
+
+        let Some(details) = self.selected_vehicle_details() else {
+            self.status_message = "No vehicle details available. Press r to refresh.".into();
+            return;
+        };
+
+        let default = details
+            .charging_amps
+            .unwrap_or(details.charging_amps_bounds().max);
+        self.charging_amps_input = Some(default.to_string());
+        self.status_message.clear();
+    }
+
+    pub fn cancel_charging_amps_input(&mut self) {
+        self.charging_amps_input = None;
+        self.status_message = "Charging amps edit cancelled".into();
+    }
+
+    pub fn append_charging_amps_input(&mut self, ch: char) {
+        let Some(buffer) = self.charging_amps_input.as_mut() else {
+            return;
+        };
+
+        if !ch.is_ascii_digit() || buffer.len() >= 2 {
+            return;
+        }
+        buffer.push(ch);
+        self.status_message.clear();
+    }
+
+    pub fn backspace_charging_amps_input(&mut self) {
+        if let Some(buffer) = self.charging_amps_input.as_mut() {
+            buffer.pop();
+            self.status_message.clear();
+        }
+    }
+
+    pub fn adjust_charging_amps_input(&mut self, delta: i16) {
+        let Some(details) = self.selected_vehicle_details() else {
+            return;
+        };
+
+        let bounds = details.charging_amps_bounds();
+        let current = self
+            .charging_amps_input
+            .as_deref()
+            .and_then(|value| value.parse::<i16>().ok())
+            .or_else(|| details.charging_amps.map(i16::from))
+            .unwrap_or(i16::from(bounds.max));
+        let adjusted = clamp_charging_amps(current + delta, bounds);
+
+        self.charging_amps_input = Some(adjusted.to_string());
+        self.status_message.clear();
+    }
+
+    pub fn submit_charging_amps_input(&mut self) -> Option<CommandRequest> {
+        let buffer = self.charging_amps_input.take()?;
+        let details = self.selected_vehicle_details()?.clone();
+
+        let amps = match parse_charging_amps(&buffer, details.charging_amps_bounds()) {
+            Ok(value) => value,
+            Err(err) => {
+                self.charging_amps_input = Some(buffer);
+                self.status_message = err;
+                return None;
+            }
+        };
+
+        if details.charging_amps == Some(amps) {
+            self.status_message = format!("Charging current already {amps} A");
+            return None;
+        }
+
+        let request = self.command_request(VehicleCommand::SetChargingAmps { amps })?;
+        self.begin_command(&request.command);
+        Some(request)
     }
 
     pub fn cancel_temp_input(&mut self) {
@@ -914,6 +1036,7 @@ mod tests {
             refresh_spinner_frame: 0,
             temp_input: None,
             charge_limit_input: None,
+            charging_amps_input: None,
             help_selection: None,
             pending_commands: 0,
             config: test_config(),
@@ -984,6 +1107,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
             odometer: Some(12_345.0),
             car_version: Some("2024.1".into()),
             inside_temp: Some(21.0),
@@ -1106,6 +1236,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1151,6 +1288,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1195,6 +1339,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1240,6 +1391,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1284,6 +1442,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1339,6 +1504,13 @@ mod tests {
                 rd_window: Some(0),
                 rp_window: Some(0),
                 sentry_mode: None,
+                charging_amps: None,
+                charging_amps_max: None,
+                charger_actual_current: None,
+                charger_voltage: None,
+                charger_power: None,
+                minutes_to_full_charge: None,
+                charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1382,6 +1554,13 @@ mod tests {
                 rd_window: Some(0),
                 rp_window: Some(0),
                 sentry_mode: None,
+                charging_amps: None,
+                charging_amps_max: None,
+                charger_actual_current: None,
+                charger_voltage: None,
+                charger_power: None,
+                minutes_to_full_charge: None,
+                charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1432,6 +1611,13 @@ mod tests {
                 rd_window: None,
                 rp_window: None,
                 sentry_mode: None,
+                charging_amps: None,
+                charging_amps_max: None,
+                charger_actual_current: None,
+                charger_voltage: None,
+                charger_power: None,
+                minutes_to_full_charge: None,
+                charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1515,6 +1701,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1561,6 +1754,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1615,6 +1815,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1660,6 +1867,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1705,6 +1919,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1750,6 +1971,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1795,6 +2023,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1842,6 +2077,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1887,6 +2129,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1915,6 +2164,78 @@ mod tests {
         assert_eq!(app.status_message, "Charge limit set to 70%");
     }
 
+    fn app_with_charging_details(amps: Option<u8>, amps_max: Option<u8>) -> App {
+        let mut app = test_app();
+        let mut details: VehicleDetails = serde_json::from_value(serde_json::json!({
+            "vin": "5YJSA11111111111", "display_name": "Car 1", "state": "online",
+            "in_service": false, "battery_level": null, "charging_state": null,
+            "battery_range": null, "charge_limit_soc": null, "locked": null,
+            "odometer": null, "car_version": null, "inside_temp": null, "outside_temp": null,
+            "climate_on": null, "driver_temp_setting": null, "passenger_temp_setting": null,
+            "min_avail_temp_celsius": null, "max_avail_temp_celsius": null,
+            "temperature_units": null, "fetched_at": "2026-12-22T00:00:00Z"
+        }))
+        .expect("details");
+        details.charging_amps = amps;
+        details.charging_amps_max = amps_max;
+        app.vehicle_details_cache
+            .insert("5YJSA11111111111".into(), details);
+        app
+    }
+
+    #[test]
+    fn charging_amps_input_is_seeded_and_clamped_to_what_the_car_allows() {
+        let mut app = app_with_charging_details(Some(32), Some(32));
+
+        app.begin_charging_amps_input();
+        assert_eq!(app.charging_amps_input.as_deref(), Some("32"));
+
+        app.adjust_charging_amps_input(1);
+        assert_eq!(app.charging_amps_input.as_deref(), Some("32"));
+        app.adjust_charging_amps_input(-2);
+        assert_eq!(app.charging_amps_input.as_deref(), Some("30"));
+    }
+
+    #[test]
+    fn submit_charging_amps_rejects_out_of_range_and_skips_unchanged() {
+        let mut app = app_with_charging_details(Some(32), Some(32));
+
+        app.charging_amps_input = Some("40".into());
+        assert!(app.submit_charging_amps_input().is_none());
+        assert_eq!(app.charging_amps_input.as_deref(), Some("40"));
+        assert!(app.status_message.contains("between 5 A and 32 A"));
+
+        app.charging_amps_input = Some("32".into());
+        assert!(app.submit_charging_amps_input().is_none());
+        assert!(!app.is_editing_charging_amps());
+        assert_eq!(app.status_message, "Charging current already 32 A");
+    }
+
+    #[test]
+    fn charging_amps_and_port_results_update_cached_details() {
+        let mut app = app_with_charging_details(Some(32), Some(32));
+        let vin = "5YJSA11111111111";
+
+        app.apply_command_outcome(CommandOutcome::new(
+            vin,
+            VehicleCommand::SetChargingAmps { amps: 16 },
+            Ok(CommandSuccess::Done),
+        ));
+        assert_eq!(app.vehicle_details_cache[vin].charging_amps, Some(16));
+        assert_eq!(app.status_message, "Charging current set to 16 A");
+
+        app.apply_command_outcome(CommandOutcome::new(
+            vin,
+            VehicleCommand::ChargePort(ChargePortAction::Open),
+            Ok(CommandSuccess::Done),
+        ));
+        assert_eq!(
+            app.vehicle_details_cache[vin].charge_port_door_open,
+            Some(true)
+        );
+        assert_eq!(app.status_message, "Charge port opened");
+    }
+
     #[test]
     fn apply_set_climate_temp_updates_cached_target() {
         let mut app = test_app();
@@ -1939,6 +2260,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1998,6 +2326,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2082,6 +2417,13 @@ mod tests {
             rd_window: None,
             rp_window: None,
             sentry_mode: None,
+            charging_amps: None,
+            charging_amps_max: None,
+            charger_actual_current: None,
+            charger_voltage: None,
+            charger_power: None,
+            minutes_to_full_charge: None,
+            charge_port_door_open: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,

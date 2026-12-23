@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::api::{
-    ChargeAction, ChargeAlreadyActive, ClimateAction, FleetApi, LockAction, SentryAction,
-    Vehicle, VehicleDetails, WindowAction, MAX_CHARGE_LIMIT_PERCENT, MIN_CHARGE_LIMIT_PERCENT,
+    ChargeAction, ChargeAlreadyActive, ChargePortAction, ClimateAction, FleetApi, LockAction,
+    SentryAction, Vehicle, VehicleDetails, WindowAction, HIGHEST_CHARGING_AMPS,
+    MAX_CHARGE_LIMIT_PERCENT, MIN_CHARGE_LIMIT_PERCENT, MIN_CHARGING_AMPS,
 };
 use crate::auth::oauth::OAuthClient;
 use crate::auth::store::{fresh_tokens, TokenStore};
@@ -42,6 +43,8 @@ Commands for `run`:
   climate-on, climate-off
   charge-start, charge-stop
   charge-limit <percent>
+  charge-amps <amps>
+  charge-port-open, charge-port-close
   vent-windows, close-windows
   sentry-on, sentry-off
 
@@ -125,6 +128,21 @@ fn parse_vehicle_command<'a>(
                     )
                 })?;
             VehicleCommand::SetChargeLimit { percent }
+        }
+        "charge-port-open" => VehicleCommand::ChargePort(ChargePortAction::Open),
+        "charge-port-close" => VehicleCommand::ChargePort(ChargePortAction::Close),
+        "charge-amps" => {
+            let amps = rest
+                .next()
+                .and_then(|value| value.trim_end_matches(['A', 'a']).parse::<u8>().ok())
+                .filter(|a| (MIN_CHARGING_AMPS..=HIGHEST_CHARGING_AMPS).contains(a))
+                .ok_or_else(|| {
+                    format!(
+                        "charge-amps needs a number of amps from {MIN_CHARGING_AMPS} to \
+                         {HIGHEST_CHARGING_AMPS}"
+                    )
+                })?;
+            VehicleCommand::SetChargingAmps { amps }
         }
         other => return Err(format!("unknown vehicle command: {other}")),
     })
@@ -370,6 +388,9 @@ fn success_message(command: &VehicleCommand, success: &CommandSuccess) -> String
         VehicleCommand::Charge(ChargeAction::Stop) => "Charging stopped".into(),
         VehicleCommand::SetClimateTemp { .. } => "Climate temperature set".into(),
         VehicleCommand::SetChargeLimit { percent } => format!("Charge limit set to {percent}%"),
+        VehicleCommand::SetChargingAmps { amps } => format!("Charging current set to {amps} A"),
+        VehicleCommand::ChargePort(ChargePortAction::Open) => "Charge port opened".into(),
+        VehicleCommand::ChargePort(ChargePortAction::Close) => "Charge port closed".into(),
     }
 }
 
@@ -433,6 +454,20 @@ mod tests {
                 command: VehicleCommand::SetChargeLimit { percent: 80 },
             })
         );
+        assert_eq!(
+            parse_args(args(&["run", VIN, "charge-amps", "16A"])),
+            Ok(Invocation::Run {
+                vin: VIN.into(),
+                command: VehicleCommand::SetChargingAmps { amps: 16 },
+            })
+        );
+        assert_eq!(
+            parse_args(args(&["run", VIN, "charge-port-open"])),
+            Ok(Invocation::Run {
+                vin: VIN.into(),
+                command: VehicleCommand::ChargePort(ChargePortAction::Open),
+            })
+        );
     }
 
     #[test]
@@ -443,6 +478,9 @@ mod tests {
         assert!(parse_args(args(&["run", VIN])).is_err());
         assert!(parse_args(args(&["run", VIN, "explode"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-limit"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "charge-amps"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "charge-amps", "2"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "charge-amps", "200"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-limit", "20"])).is_err());
         assert!(parse_args(args(&["run", VIN, "lock", "extra"])).is_err());
     }

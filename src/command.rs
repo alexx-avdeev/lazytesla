@@ -13,6 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::api::{
     format_temp, is_actively_charging, ChargeAction, ChargeAlreadyActive, ChargeCommandResult,
+    ChargePortAction,
     ClimateAction, FleetApi, LockAction, SentryAction, VehicleDetails, WindowAction,
 };
 use crate::config::Config;
@@ -40,6 +41,10 @@ pub enum VehicleCommand {
     SetChargeLimit {
         percent: u8,
     },
+    SetChargingAmps {
+        amps: u8,
+    },
+    ChargePort(ChargePortAction),
 }
 
 impl VehicleCommand {
@@ -67,6 +72,9 @@ impl VehicleCommand {
             Self::SetChargeLimit { percent } => {
                 format!("Setting charge limit to {percent}%...")
             }
+            Self::SetChargingAmps { amps } => format!("Setting charging current to {amps} A..."),
+            Self::ChargePort(ChargePortAction::Open) => "Opening charge port...".into(),
+            Self::ChargePort(ChargePortAction::Close) => "Closing charge port...".into(),
         }
     }
 }
@@ -165,6 +173,12 @@ async fn execute(
         VehicleCommand::SetChargeLimit { percent } => {
             api.send_charge_limit_command(vin, *percent, token).await
         }
+        VehicleCommand::SetChargingAmps { amps } => {
+            api.send_charging_amps_command(vin, *amps, token).await
+        }
+        VehicleCommand::ChargePort(action) => {
+            api.send_charge_port_command(vin, *action, token).await
+        }
         VehicleCommand::Charge(action) => {
             return execute_charge(&mut api, vin, token, *action, tx).await;
         }
@@ -231,6 +245,10 @@ mod tests {
         assert_eq!(
             VehicleCommand::SetChargeLimit { percent: 80 }.pending_message(),
             "Setting charge limit to 80%..."
+        );
+        assert_eq!(
+            VehicleCommand::SetChargingAmps { amps: 16 }.pending_message(),
+            "Setting charging current to 16 A..."
         );
         assert_eq!(
             VehicleCommand::SetClimateTemp {

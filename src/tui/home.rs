@@ -27,6 +27,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_temp_modal(frame, area, app);
     } else if app.is_editing_charge_limit() {
         draw_charge_limit_modal(frame, area, app);
+    } else if app.is_editing_charging_amps() {
+        draw_charging_amps_modal(frame, area, app);
     } else if app.is_help_open() {
         draw_help_modal(frame, area, app);
     }
@@ -202,6 +204,28 @@ fn detail_lines(details: &VehicleDetails) -> Vec<Line<'_>> {
             details.charge_limit_soc,
             "%",
         )),
+        Line::from(format_option_str(
+            "Charging current",
+            charging_current_label(details).as_deref(),
+        )),
+        Line::from(format_option_str(
+            "Charger",
+            charger_label(details).as_deref(),
+        )),
+        Line::from(format_option_str(
+            "Time to full",
+            details
+                .minutes_to_full_charge
+                .filter(|minutes| *minutes > 0)
+                .map(format_minutes)
+                .as_deref(),
+        )),
+        Line::from(format_option_str(
+            "Charge port",
+            details
+                .charge_port_door_open
+                .map(|open| if open { "open" } else { "closed" }),
+        )),
         Line::from(""),
         Line::from(Span::styled("Vehicle", Style::default().fg(Color::Yellow))),
         Line::from(format_option_bool("Locked", details.locked)),
@@ -239,6 +263,37 @@ fn detail_lines(details: &VehicleDetails) -> Vec<Line<'_>> {
             format_local_timestamp(details.fetched_at)
         )),
     ]
+}
+
+/// The current the car is set to draw, with the most the connection allows when known.
+fn charging_current_label(details: &VehicleDetails) -> Option<String> {
+    let amps = details.charging_amps?;
+    Some(match details.charging_amps_max.filter(|max| *max > 0) {
+        Some(max) => format!("{amps} of {max} A"),
+        None => format!("{amps} A"),
+    })
+}
+
+/// What the charger is delivering right now. `None` when no power is flowing.
+fn charger_label(details: &VehicleDetails) -> Option<String> {
+    let power = details.charger_power.filter(|power| *power > 0.0)?;
+    let mut label = format!("{power:.0} kW");
+    // DC fast chargers report no current or voltage.
+    if let (Some(amps), Some(volts)) = (
+        details.charger_actual_current.filter(|amps| *amps > 0),
+        details.charger_voltage.filter(|volts| *volts > 0),
+    ) {
+        label.push_str(&format!(" ({amps} A, {volts} V)"));
+    }
+    Some(label)
+}
+
+fn format_minutes(minutes: i32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, mins) => format!("{mins} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, mins) => format!("{hours} h {mins} min"),
+    }
 }
 
 fn format_option_str(label: &str, value: Option<&str>) -> String {
@@ -325,57 +380,14 @@ fn draw_temp_modal(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_else(|| "—".into());
 
     let error = modal_error_message(app.status_message.as_str(), "temperature");
-
-    let height = if error.is_some() { 9 } else { 7 };
-    let width = 48u16.min(area.width.saturating_sub(2).max(20));
-    let modal_area = centered_rect(width, height, area);
-
-    frame.render_widget(Clear, modal_area);
-
-    let border_style = Style::default().fg(Color::Cyan);
-    let hints = modal_step_hints();
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(border_style)
-        .title(Span::styled(
-            " Set target temperature ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(hints);
-
-    let inner = block.inner(modal_area);
-    frame.render_widget(block, modal_area);
-
-    let value_line = Line::from(Span::styled(
+    draw_number_modal(
+        frame,
+        area,
+        " Set target temperature ",
         format!("{buffer}°{unit}"),
-        Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let mut lines = vec![
-        Line::from(""),
-        value_line,
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("Range: ", Style::default().fg(Color::DarkGray)),
-            Span::raw(range),
-        ]),
-    ];
-
-    if let Some(err) = error {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            err,
-            Style::default().fg(Color::Red),
-        )));
-    }
-
-    let paragraph = Paragraph::new(lines).alignment(ratatui::layout::Alignment::Center);
-    frame.render_widget(paragraph, inner);
+        range,
+        error,
+    );
 }
 
 fn draw_charge_limit_modal(frame: &mut Frame, area: Rect, app: &App) {
@@ -392,39 +404,78 @@ fn draw_charge_limit_modal(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_else(|| "50–100%".into());
 
     let error = modal_error_message(app.status_message.as_str(), "charge limit");
+    draw_number_modal(
+        frame,
+        area,
+        " Set charge limit ",
+        format!("{buffer}%"),
+        range,
+        error,
+    );
+}
 
+fn draw_charging_amps_modal(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(buffer) = app.charging_amps_input.as_deref() else {
+        return;
+    };
+
+    let range = app
+        .selected_vehicle_details()
+        .map(|d| {
+            let bounds = d.charging_amps_bounds();
+            format!("{}–{} A", bounds.min, bounds.max)
+        })
+        .unwrap_or_else(|| "—".into());
+
+    let error = modal_error_message(app.status_message.as_str(), "charging amps");
+    draw_number_modal(
+        frame,
+        area,
+        " Set charging current ",
+        format!("{buffer} A"),
+        range,
+        error,
+    );
+}
+
+/// The small centred box used to type one number: the value, its allowed range, and an
+/// error line when the last entry was rejected.
+fn draw_number_modal(
+    frame: &mut Frame,
+    area: Rect,
+    title: &'static str,
+    value: String,
+    range: String,
+    error: Option<&str>,
+) {
     let height = if error.is_some() { 9 } else { 7 };
     let width = 48u16.min(area.width.saturating_sub(2).max(20));
     let modal_area = centered_rect(width, height, area);
 
     frame.render_widget(Clear, modal_area);
 
-    let border_style = Style::default().fg(Color::Cyan);
-    let hints = modal_step_hints();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(border_style)
+        .border_style(Style::default().fg(Color::Cyan))
         .title(Span::styled(
-            " Set charge limit ",
+            title,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(hints);
+        .title_bottom(modal_step_hints());
 
     let inner = block.inner(modal_area);
     frame.render_widget(block, modal_area);
 
-    let value_line = Line::from(Span::styled(
-        format!("{buffer}%"),
-        Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
-    ));
-
     let mut lines = vec![
         Line::from(""),
-        value_line,
+        Line::from(Span::styled(
+            value,
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled("Range: ", Style::default().fg(Color::DarkGray)),
@@ -435,7 +486,7 @@ fn draw_charge_limit_modal(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(err) = error {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            err,
+            err.to_string(),
             Style::default().fg(Color::Red),
         )));
     }
@@ -547,7 +598,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled("q", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" quit"),
         ]))
-    } else if app.is_editing_temp() || app.is_editing_charge_limit() {
+    } else if app.is_editing_temp()
+        || app.is_editing_charge_limit()
+        || app.is_editing_charging_amps()
+    {
         Paragraph::new(Line::from(vec![
             Span::styled("digits", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" type   "),
@@ -572,6 +626,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::raw(" temp   "),
             Span::styled("b", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" limit   "),
+            Span::styled("a", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" amps   "),
+            Span::styled("p", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" port   "),
             Span::styled("u", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" lock   "),
             Span::styled("w", Style::default().add_modifier(Modifier::BOLD)),
@@ -615,4 +673,56 @@ fn wrap_message(message: &str, width: usize) -> Vec<String> {
         }
     }
     lines
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn details(json: serde_json::Value) -> VehicleDetails {
+        let mut base = serde_json::json!({
+            "vin": "5YJSA11111111111", "display_name": "Car 1", "state": "online",
+            "in_service": false, "battery_level": null, "charging_state": null,
+            "battery_range": null, "charge_limit_soc": null, "locked": null,
+            "odometer": null, "car_version": null, "inside_temp": null, "outside_temp": null,
+            "climate_on": null, "driver_temp_setting": null, "passenger_temp_setting": null,
+            "min_avail_temp_celsius": null, "max_avail_temp_celsius": null,
+            "temperature_units": null, "fetched_at": "2026-12-22T00:00:00Z"
+        });
+        base.as_object_mut()
+            .unwrap()
+            .extend(json.as_object().unwrap().clone());
+        serde_json::from_value(base).expect("details")
+    }
+
+    #[test]
+    fn minutes_read_as_hours_and_minutes() {
+        assert_eq!(format_minutes(45), "45 min");
+        assert_eq!(format_minutes(120), "2 h");
+        assert_eq!(format_minutes(95), "1 h 35 min");
+    }
+
+    #[test]
+    fn charger_label_shows_power_and_ac_current() {
+        let ac = details(serde_json::json!({
+            "charger_power": 7.0, "charger_actual_current": 32, "charger_voltage": 240
+        }));
+        assert_eq!(charger_label(&ac).as_deref(), Some("7 kW (32 A, 240 V)"));
+
+        let dc = details(serde_json::json!({
+            "charger_power": 150.0, "charger_actual_current": 0, "charger_voltage": 400
+        }));
+        assert_eq!(charger_label(&dc).as_deref(), Some("150 kW"));
+
+        let idle = details(serde_json::json!({ "charger_power": 0.0 }));
+        assert_eq!(charger_label(&idle), None);
+    }
+
+    #[test]
+    fn charging_current_label_includes_the_limit_when_known() {
+        let plugged = details(serde_json::json!({ "charging_amps": 32, "charging_amps_max": 48 }));
+        assert_eq!(charging_current_label(&plugged).as_deref(), Some("32 of 48 A"));
+
+        let unplugged = details(serde_json::json!({ "charging_amps": 32, "charging_amps_max": 0 }));
+        assert_eq!(charging_current_label(&unplugged).as_deref(), Some("32 A"));
+    }
 }

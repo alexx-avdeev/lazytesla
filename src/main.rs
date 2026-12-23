@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lazytesla::api::VehicleRefreshResult;
 use lazytesla::app::{refresh_vehicles, App, Screen};
@@ -85,6 +85,10 @@ fn print_result(result: std::result::Result<serde_json::Value, CliError>) -> boo
     }
 }
 
+/// A car takes up to a minute to act on a command (a new charging current ramps in from
+/// 0 A), so the details are read again this long after a command succeeds.
+const SETTLE_REFRESH_DELAYS: [Duration; 2] = [Duration::from_secs(20), Duration::from_secs(60)];
+
 async fn run_tui(config: Config) -> Result<()> {
 
     let mut terminal = ratatui::init();
@@ -109,6 +113,9 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
         request_vehicle_refresh(&mut app, channels.refresh_tx.clone());
     }
 
+    // Follow-up refreshes owed after the last successful command, soonest first.
+    let mut settle_refreshes: Vec<Instant> = Vec::new();
+
     loop {
         app.tick_spinner();
         terminal.draw(|frame| tui::draw(frame, &app))?;
@@ -131,7 +138,19 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
         }
 
         while let Ok(event) = command_rx.try_recv() {
+            if matches!(&event, CommandEvent::Finished(outcome) if outcome.result.is_ok()) {
+                let now = Instant::now();
+                settle_refreshes = SETTLE_REFRESH_DELAYS.iter().map(|delay| now + *delay).collect();
+            }
             app.apply_command_event(event);
+        }
+
+        if settle_refreshes.first().is_some_and(|due| *due <= Instant::now())
+            && !app.shows_spinner()
+            && !app.is_modal_open()
+        {
+            settle_refreshes.remove(0);
+            request_vehicle_refresh(&mut app, channels.refresh_tx.clone());
         }
 
         if event::poll(Duration::from_millis(100))? {
@@ -150,6 +169,13 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
                     if handle_charge_limit_input_key(&mut app, key.code, &channels.command_tx) {
                         continue;
                     }
+                }
+
+                if app.screen == Screen::Home
+                    && app.is_editing_charging_amps()
+                    && handle_charging_amps_input_key(&mut app, key.code, &channels.command_tx)
+                {
+                    continue;
                 }
 
                 if app.screen == Screen::Home && app.is_help_open() {
@@ -229,6 +255,12 @@ fn dispatch_key(
         KeyCode::Char('b') if app.screen == Screen::Home => {
             app.begin_charge_limit_input();
         }
+        KeyCode::Char('a') if app.screen == Screen::Home => {
+            app.begin_charging_amps_input();
+        }
+        KeyCode::Char('p') if app.screen == Screen::Home => {
+            start_command(app, app.charge_port_toggle_request(), &channels.command_tx);
+        }
         _ => {}
     }
 
@@ -250,6 +282,10 @@ fn dispatch_home_command(
         }
         HomeCommand::SetTemp => app.begin_temp_input(),
         HomeCommand::SetChargeLimit => app.begin_charge_limit_input(),
+        HomeCommand::SetChargingAmps => app.begin_charging_amps_input(),
+        HomeCommand::ChargePortToggle => {
+            start_command(app, app.charge_port_toggle_request(), &channels.command_tx);
+        }
         HomeCommand::LockToggle => start_command(app, app.lock_toggle_request(), &channels.command_tx),
         HomeCommand::WindowToggle => start_command(app, app.window_toggle_request(), &channels.command_tx),
         HomeCommand::SentryToggle => start_command(app, app.sentry_toggle_request(), &channels.command_tx),
@@ -368,6 +404,44 @@ fn handle_charge_limit_input_key(
         }
         KeyCode::Char(ch) if ch.is_ascii_digit() => {
             app.append_charge_limit_input(ch);
+            true
+        }
+        KeyCode::Char('q') => false,
+        _ => true,
+    }
+}
+
+fn handle_charging_amps_input_key(
+    app: &mut App,
+    code: KeyCode,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
+) -> bool {
+    let step = i16::from(lazytesla::api::CHARGING_AMPS_STEP);
+    match code {
+        KeyCode::Enter => {
+            if let Some(request) = app.submit_charging_amps_input() {
+                spawn_command(request, command_tx);
+            }
+            true
+        }
+        KeyCode::Esc => {
+            app.cancel_charging_amps_input();
+            true
+        }
+        KeyCode::Backspace => {
+            app.backspace_charging_amps_input();
+            true
+        }
+        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Up => {
+            app.adjust_charging_amps_input(step);
+            true
+        }
+        KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Down => {
+            app.adjust_charging_amps_input(-step);
+            true
+        }
+        KeyCode::Char(ch) if ch.is_ascii_digit() => {
+            app.append_charging_amps_input(ch);
             true
         }
         KeyCode::Char('q') => false,

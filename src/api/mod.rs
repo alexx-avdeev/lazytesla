@@ -1,4 +1,5 @@
 mod charge_limit;
+mod charging_amps;
 mod client;
 mod commands;
 mod debug_curl;
@@ -11,11 +12,15 @@ pub use charge_limit::{
     clamp_charge_limit, parse_charge_limit, resolve_charge_limit_bounds, ChargeLimitBounds,
     CHARGE_LIMIT_STEP, MAX_CHARGE_LIMIT_PERCENT, MIN_CHARGE_LIMIT_PERCENT,
 };
+pub use charging_amps::{
+    clamp_charging_amps, parse_charging_amps, resolve_charging_amps_bounds, ChargingAmpsBounds,
+    CHARGING_AMPS_STEP, DEFAULT_MAX_CHARGING_AMPS, HIGHEST_CHARGING_AMPS, MIN_CHARGING_AMPS,
+};
 pub use client::{needs_partner_registration, FleetClient};
 pub use commands::{
     charge_session_complete_message, is_actively_charging, is_already_set_reason,
     is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
-    parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
+    parse_charge_already_active, ChargeAction, ChargePortAction, ChargeAlreadyActive, ClimateAction, LockAction,
     SentryAction, WindowAction,
 };
 pub use details::VehicleDetails;
