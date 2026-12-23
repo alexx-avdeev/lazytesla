@@ -152,6 +152,13 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
                     }
                 }
 
+                if app.screen == Screen::Home
+                    && app.is_editing_charging_amps()
+                    && handle_charging_amps_input_key(&mut app, key.code, &channels.command_tx)
+                {
+                    continue;
+                }
+
                 if app.screen == Screen::Home && app.is_help_open() {
                     match handle_help_key(&mut app, key.code) {
                         HelpKeyResult::Handled => continue,
@@ -229,6 +236,12 @@ fn dispatch_key(
         KeyCode::Char('b') if app.screen == Screen::Home => {
             app.begin_charge_limit_input();
         }
+        KeyCode::Char('a') if app.screen == Screen::Home => {
+            app.begin_charging_amps_input();
+        }
+        KeyCode::Char('p') if app.screen == Screen::Home => {
+            start_command(app, app.charge_port_toggle_request(), &channels.command_tx);
+        }
         _ => {}
     }
 
@@ -250,6 +263,10 @@ fn dispatch_home_command(
         }
         HomeCommand::SetTemp => app.begin_temp_input(),
         HomeCommand::SetChargeLimit => app.begin_charge_limit_input(),
+        HomeCommand::SetChargingAmps => app.begin_charging_amps_input(),
+        HomeCommand::ChargePortToggle => {
+            start_command(app, app.charge_port_toggle_request(), &channels.command_tx);
+        }
         HomeCommand::LockToggle => start_command(app, app.lock_toggle_request(), &channels.command_tx),
         HomeCommand::WindowToggle => start_command(app, app.window_toggle_request(), &channels.command_tx),
         HomeCommand::SentryToggle => start_command(app, app.sentry_toggle_request(), &channels.command_tx),
@@ -368,6 +385,44 @@ fn handle_charge_limit_input_key(
         }
         KeyCode::Char(ch) if ch.is_ascii_digit() => {
             app.append_charge_limit_input(ch);
+            true
+        }
+        KeyCode::Char('q') => false,
+        _ => true,
+    }
+}
+
+fn handle_charging_amps_input_key(
+    app: &mut App,
+    code: KeyCode,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
+) -> bool {
+    let step = i16::from(lazytesla::api::CHARGING_AMPS_STEP);
+    match code {
+        KeyCode::Enter => {
+            if let Some(request) = app.submit_charging_amps_input() {
+                spawn_command(request, command_tx);
+            }
+            true
+        }
+        KeyCode::Esc => {
+            app.cancel_charging_amps_input();
+            true
+        }
+        KeyCode::Backspace => {
+            app.backspace_charging_amps_input();
+            true
+        }
+        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Up => {
+            app.adjust_charging_amps_input(step);
+            true
+        }
+        KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Down => {
+            app.adjust_charging_amps_input(-step);
+            true
+        }
+        KeyCode::Char(ch) if ch.is_ascii_digit() => {
+            app.append_charging_amps_input(ch);
             true
         }
         KeyCode::Char('q') => false,

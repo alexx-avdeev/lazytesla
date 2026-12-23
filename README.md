@@ -9,6 +9,8 @@ A terminal UI for managing your Tesla via the [Tesla Fleet API](https://develope
 - Vehicle details fetched on startup and on manual refresh
 - Climate on/off toggle and target temperature setting (native Vehicle Command Protocol or optional HTTP proxy)
 - Charge limit setting (% SOC)
+- Charging current setting (amps), charge port open/close
+- Charger power, current and time to full in the details pane
 - Window vent/close toggle
 - Sentry Mode on/off toggle
 - Start/stop charging (Alt+C; also listed in the `?` help palette)
@@ -118,7 +120,9 @@ Tokens are stored at:
 | `Alt+c` | Start or stop charging (selected vehicle; not shown in footer) |
 | `t` | Set target AC temperature (uses vehicle display units: °F or °C) |
 | `b` | Set charge limit (% SOC) |
-| `+` / `-` / `↑` / `↓` | Adjust value while editing temp or charge limit |
+| `a` | Set charging current (amps, from 5 up to what the connection allows) |
+| `p` | Open or close the charge port (with a cable plugged in, open unlocks the connector) |
+| `+` / `-` / `↑` / `↓` | Adjust value while editing temp, charge limit or charging current |
 | `u` | Toggle lock/unlock (selected vehicle) |
 | `w` | Toggle windows vent/close (selected vehicle) |
 | `s` | Toggle Sentry Mode on/off (selected vehicle) |
@@ -139,6 +143,7 @@ JSON on stdout, use the session you signed in with in the UI, and never prompt.
 lazytesla status                          # every vehicle and its details
 lazytesla run <vin> lock                  # also: unlock, climate-on, climate-off,
                                           # charge-start, charge-stop, charge-limit <percent>,
+                                          # charge-amps <amps>, charge-port-open, charge-port-close,
                                           # vent-windows, close-windows, sentry-on, sentry-off
 lazytesla wake <vin>                      # wake a sleeping vehicle (gives up after 90s)
 ```

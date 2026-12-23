@@ -650,6 +650,42 @@ async fn start_charging(api: &mut FleetApi) -> lazytesla::api::ChargeCommandRepo
 }
 
 #[tokio::test]
+async fn set_charging_amps_posts_the_requested_current() {
+    let server = MockServer::start().await;
+    mount_command(&server, "set_charging_amps", command_result(true, ""), 1).await;
+
+    mock_fleet_api(&server)
+        .send_charging_amps_command(VIN, 16, "user-token")
+        .await
+        .expect("amps accepted");
+
+    assert_eq!(
+        request_log(&server).await,
+        vec![r#"set_charging_amps {"charging_amps":16}"#]
+    );
+}
+
+#[tokio::test]
+async fn charge_port_commands_post_open_and_close() {
+    let server = MockServer::start().await;
+    mount_command(&server, "charge_port_door_open", command_result(true, ""), 1).await;
+    mount_command(&server, "charge_port_door_close", command_result(true, ""), 1).await;
+
+    let mut api = mock_fleet_api(&server);
+    api.send_charge_port_command(VIN, lazytesla::api::ChargePortAction::Open, "user-token")
+        .await
+        .expect("port opened");
+    api.send_charge_port_command(VIN, lazytesla::api::ChargePortAction::Close, "user-token")
+        .await
+        .expect("port closed");
+
+    assert_eq!(
+        request_log(&server).await,
+        vec!["charge_port_door_open", "charge_port_door_close"]
+    );
+}
+
+#[tokio::test]
 async fn charge_start_succeeds_without_touching_charge_limit() {
     let server = MockServer::start().await;
     mount_command(&server, "charge_start", command_result(true, ""), 1).await;

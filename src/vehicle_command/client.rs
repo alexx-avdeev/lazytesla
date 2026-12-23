@@ -101,6 +101,42 @@ impl VehicleCommandClient {
         .await
     }
 
+    pub async fn set_charging_amps(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+        amps: u8,
+    ) -> Result<()> {
+        self.fleet.wake_up(vin, access_token).await?;
+        let payload = charging::build_set_charging_amps_action(i32::from(amps))?;
+        self.send_domain_action(
+            vin,
+            access_token,
+            Domain::Infotainment,
+            payload,
+            ResponseKind::CarServer,
+        )
+        .await
+    }
+
+    pub async fn set_charge_port(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+        open: bool,
+    ) -> Result<()> {
+        self.fleet.wake_up(vin, access_token).await?;
+        let payload = charging::build_charge_port_action(open)?;
+        self.send_domain_action(
+            vin,
+            access_token,
+            Domain::Infotainment,
+            payload,
+            ResponseKind::CarServer,
+        )
+        .await
+    }
+
     pub async fn charge_start(&mut self, vin: &str, access_token: &str) -> Result<()> {
         self.send_charge_start_stop(vin, access_token, true).await
     }
