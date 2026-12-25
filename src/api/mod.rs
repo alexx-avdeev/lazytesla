@@ -20,8 +20,9 @@ pub use client::{needs_partner_registration, FleetClient};
 pub use commands::{
     charge_session_complete_message, is_actively_charging, is_already_set_reason,
     is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
-    parse_charge_already_active, ChargeAction, ChargePortAction, ChargeAlreadyActive, ClimateAction, LockAction,
-    SentryAction, WindowAction,
+    parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ChargePortAction,
+    ClimateAction, ClimateKeeperMode, ComfortAction, LockAction, OverheatProtection, Seat,
+    SentryAction, WindowAction, MAX_SEAT_HEAT_LEVEL,
 };
 pub use details::VehicleDetails;
 pub use temperature::{

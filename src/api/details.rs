@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::api::commands::{ClimateKeeperMode, ComfortAction, OverheatProtection, Seat};
 use crate::api::temperature;
 use crate::api::vehicles::Vehicle;
 
@@ -62,6 +63,30 @@ pub struct VehicleDetails {
     pub min_avail_temp_celsius: Option<f64>,
     pub max_avail_temp_celsius: Option<f64>,
     pub temperature_units: Option<String>,
+    /// Seat heater levels, 0 (off) to 3. `None` for a seat the car did not report.
+    #[serde(default)]
+    pub seat_heater_left: Option<u8>,
+    #[serde(default)]
+    pub seat_heater_right: Option<u8>,
+    #[serde(default)]
+    pub seat_heater_rear_left: Option<u8>,
+    #[serde(default)]
+    pub seat_heater_rear_center: Option<u8>,
+    #[serde(default)]
+    pub seat_heater_rear_right: Option<u8>,
+    #[serde(default)]
+    pub steering_wheel_heater: Option<bool>,
+    /// 0 off, 1 normal, 2 max defrost.
+    #[serde(default)]
+    pub defrost_mode: Option<u8>,
+    /// `off`, `keep`, `dog` or `camp`.
+    #[serde(default)]
+    pub climate_keeper_mode: Option<String>,
+    /// `Off`, `On` or `FanOnly`.
+    #[serde(default)]
+    pub cabin_overheat_protection: Option<String>,
+    #[serde(default)]
+    pub supports_fan_only_cabin_overheat_protection: Option<bool>,
     /// True when this came from Tesla's cache (`vehicle_data_cached`) rather than from the
     /// car itself. `fetched_at` is then when the car last reported, not when we asked.
     #[serde(default)]
@@ -174,6 +199,26 @@ pub struct ClimateStateRaw {
     pub min_avail_temp: Option<f64>,
     #[serde(default)]
     pub max_avail_temp: Option<f64>,
+    #[serde(default)]
+    pub seat_heater_left: Option<i32>,
+    #[serde(default)]
+    pub seat_heater_right: Option<i32>,
+    #[serde(default)]
+    pub seat_heater_rear_left: Option<i32>,
+    #[serde(default)]
+    pub seat_heater_rear_center: Option<i32>,
+    #[serde(default)]
+    pub seat_heater_rear_right: Option<i32>,
+    #[serde(default)]
+    pub steering_wheel_heater: Option<bool>,
+    #[serde(default)]
+    pub defrost_mode: Option<i32>,
+    #[serde(default)]
+    pub climate_keeper_mode: Option<String>,
+    #[serde(default)]
+    pub cabin_overheat_protection: Option<String>,
+    #[serde(default)]
+    pub supports_fan_only_cabin_overheat_protection: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,6 +334,28 @@ impl VehicleDetails {
                 .gui_settings
                 .as_ref()
                 .and_then(|g| g.gui_temperature_units.clone()),
+            seat_heater_left: climate_level(&raw.climate_state, |c| c.seat_heater_left),
+            seat_heater_right: climate_level(&raw.climate_state, |c| c.seat_heater_right),
+            seat_heater_rear_left: climate_level(&raw.climate_state, |c| c.seat_heater_rear_left),
+            seat_heater_rear_center: climate_level(&raw.climate_state, |c| c.seat_heater_rear_center),
+            seat_heater_rear_right: climate_level(&raw.climate_state, |c| c.seat_heater_rear_right),
+            steering_wheel_heater: raw
+                .climate_state
+                .as_ref()
+                .and_then(|c| c.steering_wheel_heater),
+            defrost_mode: climate_level(&raw.climate_state, |c| c.defrost_mode),
+            climate_keeper_mode: raw
+                .climate_state
+                .as_ref()
+                .and_then(|c| c.climate_keeper_mode.clone()),
+            cabin_overheat_protection: raw
+                .climate_state
+                .as_ref()
+                .and_then(|c| c.cabin_overheat_protection.clone()),
+            supports_fan_only_cabin_overheat_protection: raw
+                .climate_state
+                .as_ref()
+                .and_then(|c| c.supports_fan_only_cabin_overheat_protection),
             cached: false,
             fetched_at: Utc::now(),
         }
@@ -337,6 +404,61 @@ impl VehicleDetails {
         self.max_avail_temp_celsius = self
             .max_avail_temp_celsius
             .or(previous.max_avail_temp_celsius);
+        self.steering_wheel_heater = self
+            .steering_wheel_heater
+            .or(previous.steering_wheel_heater);
+        self.defrost_mode = self.defrost_mode.or(previous.defrost_mode);
+        self.supports_fan_only_cabin_overheat_protection = self
+            .supports_fan_only_cabin_overheat_protection
+            .or(previous.supports_fan_only_cabin_overheat_protection);
+    }
+
+    /// Heater level of `seat`, 0 (off) to 3. `None` if the car did not report that seat.
+    pub fn seat_heat(&self, seat: Seat) -> Option<u8> {
+        match seat {
+            Seat::FrontLeft => self.seat_heater_left,
+            Seat::FrontRight => self.seat_heater_right,
+            Seat::RearLeft => self.seat_heater_rear_left,
+            Seat::RearCenter => self.seat_heater_rear_center,
+            Seat::RearRight => self.seat_heater_rear_right,
+        }
+    }
+
+    pub fn max_defrost_on(&self) -> Option<bool> {
+        self.defrost_mode.map(|mode| mode >= 2)
+    }
+
+    pub fn keeper_mode(&self) -> Option<ClimateKeeperMode> {
+        ClimateKeeperMode::from_slug(self.climate_keeper_mode.as_deref()?)
+    }
+
+    pub fn overheat_protection(&self) -> Option<OverheatProtection> {
+        OverheatProtection::from_api_name(self.cabin_overheat_protection.as_deref()?)
+    }
+
+    /// Record what `action` set, once the car has accepted it. What follows from it (max
+    /// defrost and the keeper modes also turn the climate on) is left to the next read.
+    pub fn apply_comfort(&mut self, action: ComfortAction) {
+        match action {
+            ComfortAction::SeatHeat { seat, level } => {
+                let slot = match seat {
+                    Seat::FrontLeft => &mut self.seat_heater_left,
+                    Seat::FrontRight => &mut self.seat_heater_right,
+                    Seat::RearLeft => &mut self.seat_heater_rear_left,
+                    Seat::RearCenter => &mut self.seat_heater_rear_center,
+                    Seat::RearRight => &mut self.seat_heater_rear_right,
+                };
+                *slot = Some(level);
+            }
+            ComfortAction::SteeringWheelHeat(on) => self.steering_wheel_heater = Some(on),
+            ComfortAction::MaxDefrost(on) => self.defrost_mode = Some(if on { 2 } else { 0 }),
+            ComfortAction::Keeper(mode) => {
+                self.climate_keeper_mode = Some(mode.slug().to_string());
+            }
+            ComfortAction::OverheatProtection(mode) => {
+                self.cabin_overheat_protection = Some(mode.api_name().to_string());
+            }
+        }
     }
 
     pub fn display_temperature_unit(&self) -> &'static str {
@@ -422,6 +544,17 @@ fn resolve_display_name(raw: &VehicleDataRaw) -> String {
         .unwrap_or_else(|| "Unnamed Vehicle".into())
 }
 
+/// A small non-negative number from the climate block, such as a heater level.
+fn climate_level(
+    climate: &Option<ClimateStateRaw>,
+    field: impl Fn(&ClimateStateRaw) -> Option<i32>,
+) -> Option<u8> {
+    climate
+        .as_ref()
+        .and_then(field)
+        .and_then(|value| u8::try_from(value).ok())
+}
+
 fn convert_temp_for_display(celsius: Option<f64>, gui_units: Option<&str>) -> Option<f64> {
     celsius.map(|value| temperature::celsius_to_display(value, gui_units))
 }
@@ -433,6 +566,39 @@ fn convert_temp_for_setting(celsius: Option<f64>, gui_units: Option<&str>) -> Op
 #[cfg(test)]
 mod tests {
     use super::{temperature, VehicleDataRaw, VehicleDetails};
+
+    #[test]
+    fn reads_and_updates_climate_comfort_state() {
+        use crate::api::commands::{ClimateKeeperMode, ComfortAction, OverheatProtection, Seat};
+
+        let raw: VehicleDataRaw = serde_json::from_value(serde_json::json!({
+            "vin": "5YJSA11111111111",
+            "climate_state": {
+                "seat_heater_left": 3, "seat_heater_right": 0, "seat_heater_rear_left": 1,
+                "seat_heater_rear_right": 0, "steering_wheel_heater": true, "defrost_mode": 2,
+                "climate_keeper_mode": "dog", "cabin_overheat_protection": "FanOnly",
+                "supports_fan_only_cabin_overheat_protection": true
+            }
+        }))
+        .expect("raw");
+        let mut details = VehicleDetails::from_raw(raw);
+
+        assert_eq!(details.seat_heat(Seat::FrontLeft), Some(3));
+        assert_eq!(details.seat_heat(Seat::RearCenter), None);
+        assert_eq!(details.steering_wheel_heater, Some(true));
+        assert_eq!(details.max_defrost_on(), Some(true));
+        assert_eq!(details.keeper_mode(), Some(ClimateKeeperMode::Dog));
+        assert_eq!(details.overheat_protection(), Some(OverheatProtection::FanOnly));
+
+        details.apply_comfort(ComfortAction::SeatHeat { seat: Seat::FrontRight, level: 2 });
+        details.apply_comfort(ComfortAction::MaxDefrost(false));
+        details.apply_comfort(ComfortAction::Keeper(ClimateKeeperMode::Off));
+        details.apply_comfort(ComfortAction::OverheatProtection(OverheatProtection::On));
+        assert_eq!(details.seat_heat(Seat::FrontRight), Some(2));
+        assert_eq!(details.max_defrost_on(), Some(false));
+        assert_eq!(details.keeper_mode(), Some(ClimateKeeperMode::Off));
+        assert_eq!(details.overheat_protection(), Some(OverheatProtection::On));
+    }
 
     #[test]
     fn reads_charging_current_power_and_port_state() {

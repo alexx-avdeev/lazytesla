@@ -8,7 +8,7 @@ draft plan for closing the gap. Written 2026-12-20 from Tesla's endpoint documen
 - <https://developer.tesla.com/docs/fleet-api/endpoints/charging-endpoints> (3 endpoints)
 - <https://developer.tesla.com/docs/fleet-api/endpoints/user-endpoints> (3 endpoints)
 
-lazytesla uses 6 of those endpoints and 13 of the 72 vehicle commands.
+lazytesla uses 6 of those endpoints and 18 of the 72 vehicle commands.
 
 ## Implemented today
 
@@ -16,6 +16,7 @@ lazytesla uses 6 of those endpoints and 13 of the 72 vehicle commands.
 |---|---|---|
 | Endpoints | vehicle list, `vehicle_data`, `vehicle_data_cached`, `wake_up`, `signed_command`, partner registration | on `master` |
 | Climate | `auto_conditioning_start` / `auto_conditioning_stop`, `set_temps` | on `master` |
+| Climate | `remote_seat_heater_request`, `remote_steering_wheel_heater_request`, `set_preconditioning_max`, `set_climate_keeper_mode`, `set_cabin_overheat_protection` | on `master` |
 | Charging | `set_charge_limit` | on `master` |
 | Charging | `charge_start` / `charge_stop`, restart of a `Complete` session | on `master` |
 | Charging | `set_charging_amps`, `charge_port_door_open` / `charge_port_door_close` | on `master` |
@@ -37,7 +38,7 @@ updated or the command is routed through another domain.
 |---|---|---|---|
 | Charging | `charge_max_range` / `charge_standard` | Not checked | Same shape as the charge limit |
 | Charge and precondition schedules | `add_charge_schedule` / `remove_charge_schedule`, `add_precondition_schedule` / `remove_precondition_schedule` | Yes | Needs a list/edit screen. `set_scheduled_charging` and `set_scheduled_departure` are discouraged since firmware 2024.26 |
-| Climate comfort | `remote_seat_heater_request`, `remote_seat_cooler_request`, `remote_auto_seat_climate_request`, steering wheel heat commands, `set_climate_keeper_mode` (Off / Keep / Dog / Camp), `set_preconditioning_max`, `set_bioweapon_mode`, `set_cabin_overheat_protection`, `set_cop_temp` | Yes | Seat and wheel heat only work while climate or climate keeper is on |
+| Climate comfort | `remote_seat_cooler_request`, `remote_auto_seat_climate_request`, steering wheel heat level, `set_bioweapon_mode`, `set_cop_temp` | Yes | The rest of this group is done |
 | Body and access | `actuate_trunk` (front / rear), `flash_lights`, `honk_horn`, `sun_roof_control`, `trigger_homelink`, `remote_start_drive`, `remote_boombox` | Flash, honk, sunroof and HomeLink yes; trunk, remote start and boombox are not in `car_server.proto` | Trunk and remote start likely go through the security-controller (VCSEC) messages; to be confirmed |
 | Software | `schedule_software_update`, `cancel_software_update`, `release_notes` | Yes for the two commands | `release_notes` is a plain GET |
 | Read-only info | `nearby_charging_sites`, `recent_alerts`, `service_data`, `mobile_enabled`, `fleet_status` | n/a | |
@@ -76,7 +77,8 @@ updated or the command is routed through another domain.
    cars are still read live: Tesla's cache was seen 90 minutes behind a charging car.
 3. **Charging extras.** Done. Charging amps, charge port open / close, and amps, charger power and
    time-to-full in the details pane.
-4. **Climate comfort.** Seat and steering wheel heat, climate keeper mode, max
+4. **Climate comfort.** Done, except seat cooling, auto seat climate, bioweapon mode and
+   the overheat-protection temperature. Seat and steering wheel heat, climate keeper mode, max
    preconditioning, cabin overheat protection.
 5. **Body and access.** Frunk / trunk, flash, honk, then HomeLink and remote start.
 6. **Schedules and software updates.** These need new screens, so they follow the simple

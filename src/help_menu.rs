@@ -6,6 +6,7 @@ pub enum HomeCommand {
     Refresh,
     ClimateToggle,
     SetTemp,
+    Comfort,
     SetChargeLimit,
     SetChargingAmps,
     ChargePortToggle,
@@ -51,6 +52,11 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         keys: "t",
         description: "Set target temperature",
         command: HomeCommand::SetTemp,
+    },
+    HelpEntry {
+        keys: "h",
+        description: "Seat heat, defrost and other climate comfort",
+        command: HomeCommand::Comfort,
     },
     HelpEntry {
         keys: "b",

@@ -178,6 +178,13 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, config: Config) -> Result<
                     continue;
                 }
 
+                if app.screen == Screen::Home
+                    && app.is_comfort_open()
+                    && handle_comfort_key(&mut app, key.code, &channels.command_tx)
+                {
+                    continue;
+                }
+
                 if app.screen == Screen::Home && app.is_help_open() {
                     match handle_help_key(&mut app, key.code) {
                         HelpKeyResult::Handled => continue,
@@ -255,6 +262,9 @@ fn dispatch_key(
         KeyCode::Char('b') if app.screen == Screen::Home => {
             app.begin_charge_limit_input();
         }
+        KeyCode::Char('h') if app.screen == Screen::Home => {
+            app.open_comfort();
+        }
         KeyCode::Char('a') if app.screen == Screen::Home => {
             app.begin_charging_amps_input();
         }
@@ -281,6 +291,7 @@ fn dispatch_home_command(
             start_command(app, app.climate_toggle_request(), &channels.command_tx);
         }
         HomeCommand::SetTemp => app.begin_temp_input(),
+        HomeCommand::Comfort => app.open_comfort(),
         HomeCommand::SetChargeLimit => app.begin_charge_limit_input(),
         HomeCommand::SetChargingAmps => app.begin_charging_amps_input(),
         HomeCommand::ChargePortToggle => {
@@ -409,6 +420,30 @@ fn handle_charge_limit_input_key(
         KeyCode::Char('q') => false,
         _ => true,
     }
+}
+
+/// Keys of the climate comfort screen. Returns false for a key it leaves to the caller.
+fn handle_comfort_key(
+    app: &mut App,
+    code: KeyCode,
+    command_tx: &mpsc::UnboundedSender<CommandEvent>,
+) -> bool {
+    let step = |app: &mut App, delta: i32, wrap: bool| {
+        if let Some(request) = app.comfort_step_request(delta, wrap) {
+            spawn_command(request, command_tx);
+        }
+    };
+    match code {
+        KeyCode::Esc | KeyCode::Char('h') => app.close_comfort(),
+        KeyCode::Up | KeyCode::Char('k') => app.move_comfort_selection(-1),
+        KeyCode::Down | KeyCode::Char('j') => app.move_comfort_selection(1),
+        KeyCode::Left | KeyCode::Char('-') | KeyCode::Char('_') => step(app, -1, false),
+        KeyCode::Right | KeyCode::Char('+') | KeyCode::Char('=') => step(app, 1, false),
+        KeyCode::Enter | KeyCode::Char(' ') => step(app, 1, true),
+        KeyCode::Char('q') => return false,
+        _ => {}
+    }
+    true
 }
 
 fn handle_charging_amps_input_key(

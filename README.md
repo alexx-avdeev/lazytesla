@@ -8,6 +8,7 @@ A terminal UI for managing your Tesla via the [Tesla Fleet API](https://develope
 - Two-panel vehicle view: list on the left, cached details on the right
 - Vehicle details fetched on startup and on manual refresh
 - Climate on/off toggle and target temperature setting (native Vehicle Command Protocol or optional HTTP proxy)
+- Climate comfort screen: seat and steering wheel heat, max defrost, keep / dog / camp mode, cabin overheat protection
 - Charge limit setting (% SOC)
 - Charging current setting (amps), charge port open/close
 - Charger power, current and time to full in the details pane
@@ -119,6 +120,7 @@ Tokens are stored at:
 | `c` | Toggle climate on/off (selected vehicle) |
 | `Alt+c` | Start or stop charging (selected vehicle; not shown in footer) |
 | `t` | Set target AC temperature (uses vehicle display units: °F or °C) |
+| `h` | Climate comfort: seat and steering wheel heat, max defrost, keep / dog / camp mode, cabin overheat protection (`↑`/`↓` pick a row, `←`/`→` change it; each change is sent at once) |
 | `b` | Set charge limit (% SOC) |
 | `a` | Set charging current (amps, from 5 up to what the connection allows) |
 | `p` | Open or close the charge port (with a cable plugged in, open unlocks the connector) |
@@ -142,6 +144,9 @@ JSON on stdout, use the session you signed in with in the UI, and never prompt.
 ```bash
 lazytesla status                          # every vehicle and its details
 lazytesla run <vin> lock                  # also: unlock, climate-on, climate-off,
+                                          # seat-heat <seat> <0-3>, wheel-heat-on, wheel-heat-off,
+                                          # defrost-on, defrost-off, climate-keeper <off|keep|dog|camp>,
+                                          # overheat-protection <off|on|fan>,
                                           # charge-start, charge-stop, charge-limit <percent>,
                                           # charge-amps <amps>, charge-port-open, charge-port-close,
                                           # vent-windows, close-windows, sentry-on, sentry-off

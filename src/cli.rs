@@ -14,9 +14,10 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::api::{
-    ChargeAction, ChargeAlreadyActive, ChargePortAction, ClimateAction, FleetApi, LockAction,
-    SentryAction, Vehicle, VehicleDetails, WindowAction, HIGHEST_CHARGING_AMPS,
-    MAX_CHARGE_LIMIT_PERCENT, MIN_CHARGE_LIMIT_PERCENT, MIN_CHARGING_AMPS,
+    ChargeAction, ChargeAlreadyActive, ChargePortAction, ClimateAction, ClimateKeeperMode,
+    ComfortAction, FleetApi, LockAction, OverheatProtection, Seat, SentryAction, Vehicle,
+    VehicleDetails, WindowAction, HIGHEST_CHARGING_AMPS, MAX_CHARGE_LIMIT_PERCENT,
+    MAX_SEAT_HEAT_LEVEL, MIN_CHARGE_LIMIT_PERCENT, MIN_CHARGING_AMPS,
 };
 use crate::auth::oauth::OAuthClient;
 use crate::auth::store::{fresh_tokens, TokenStore};
@@ -41,6 +42,12 @@ Usage:
 Commands for `run`:
   lock, unlock
   climate-on, climate-off
+  seat-heat <seat> <0-3>           seat: front-left (driver), front-right (passenger),
+                                   rear-left, rear-center, rear-right
+  wheel-heat-on, wheel-heat-off
+  defrost-on, defrost-off          max defrost
+  climate-keeper <off|keep|dog|camp>
+  overheat-protection <off|on|fan>
   charge-start, charge-stop
   charge-limit <percent>
   charge-amps <amps>
@@ -129,6 +136,34 @@ fn parse_vehicle_command<'a>(
                 })?;
             VehicleCommand::SetChargeLimit { percent }
         }
+        "wheel-heat-on" => comfort(ComfortAction::SteeringWheelHeat(true)),
+        "wheel-heat-off" => comfort(ComfortAction::SteeringWheelHeat(false)),
+        "defrost-on" => comfort(ComfortAction::MaxDefrost(true)),
+        "defrost-off" => comfort(ComfortAction::MaxDefrost(false)),
+        "seat-heat" => {
+            let seat = rest.next().and_then(Seat::from_slug).ok_or(
+                "seat-heat needs a seat: front-left, front-right, rear-left, rear-center \
+                 or rear-right",
+            )?;
+            let level = rest
+                .next()
+                .and_then(|value| value.parse::<u8>().ok())
+                .filter(|level| *level <= MAX_SEAT_HEAT_LEVEL)
+                .ok_or_else(|| {
+                    format!("seat-heat needs a level from 0 (off) to {MAX_SEAT_HEAT_LEVEL}")
+                })?;
+            comfort(ComfortAction::SeatHeat { seat, level })
+        }
+        "climate-keeper" => comfort(ComfortAction::Keeper(
+            rest.next()
+                .and_then(ClimateKeeperMode::from_slug)
+                .ok_or("climate-keeper needs a mode: off, keep, dog or camp")?,
+        )),
+        "overheat-protection" => comfort(ComfortAction::OverheatProtection(
+            rest.next()
+                .and_then(OverheatProtection::from_slug)
+                .ok_or("overheat-protection needs a mode: off, on or fan")?,
+        )),
         "charge-port-open" => VehicleCommand::ChargePort(ChargePortAction::Open),
         "charge-port-close" => VehicleCommand::ChargePort(ChargePortAction::Close),
         "charge-amps" => {
@@ -146,6 +181,10 @@ fn parse_vehicle_command<'a>(
         }
         other => return Err(format!("unknown vehicle command: {other}")),
     })
+}
+
+fn comfort(action: ComfortAction) -> VehicleCommand {
+    VehicleCommand::Comfort(action)
 }
 
 /// A failure with a stable code that callers can branch on.
@@ -389,6 +428,7 @@ fn success_message(command: &VehicleCommand, success: &CommandSuccess) -> String
         VehicleCommand::SetClimateTemp { .. } => "Climate temperature set".into(),
         VehicleCommand::SetChargeLimit { percent } => format!("Charge limit set to {percent}%"),
         VehicleCommand::SetChargingAmps { amps } => format!("Charging current set to {amps} A"),
+        VehicleCommand::Comfort(action) => action.success_message(),
         VehicleCommand::ChargePort(ChargePortAction::Open) => "Charge port opened".into(),
         VehicleCommand::ChargePort(ChargePortAction::Close) => "Charge port closed".into(),
     }
@@ -462,6 +502,32 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(args(&["run", VIN, "seat-heat", "driver", "3"])),
+            Ok(Invocation::Run {
+                vin: VIN.into(),
+                command: VehicleCommand::Comfort(ComfortAction::SeatHeat {
+                    seat: Seat::FrontLeft,
+                    level: 3,
+                }),
+            })
+        );
+        assert_eq!(
+            parse_args(args(&["run", VIN, "climate-keeper", "dog"])),
+            Ok(Invocation::Run {
+                vin: VIN.into(),
+                command: VehicleCommand::Comfort(ComfortAction::Keeper(ClimateKeeperMode::Dog)),
+            })
+        );
+        assert_eq!(
+            parse_args(args(&["run", VIN, "overheat-protection", "fan"])),
+            Ok(Invocation::Run {
+                vin: VIN.into(),
+                command: VehicleCommand::Comfort(ComfortAction::OverheatProtection(
+                    OverheatProtection::FanOnly
+                )),
+            })
+        );
+        assert_eq!(
             parse_args(args(&["run", VIN, "charge-port-open"])),
             Ok(Invocation::Run {
                 vin: VIN.into(),
@@ -479,6 +545,9 @@ mod tests {
         assert!(parse_args(args(&["run", VIN, "explode"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-limit"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-amps"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "seat-heat", "trunk", "1"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "seat-heat", "driver", "4"])).is_err());
+        assert!(parse_args(args(&["run", VIN, "climate-keeper", "cat"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-amps", "2"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-amps", "200"])).is_err());
         assert!(parse_args(args(&["run", VIN, "charge-limit", "20"])).is_err());

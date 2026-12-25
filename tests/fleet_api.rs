@@ -666,6 +666,46 @@ async fn set_charging_amps_posts_the_requested_current() {
 }
 
 #[tokio::test]
+async fn comfort_commands_post_their_bodies() {
+    use lazytesla::api::{ClimateKeeperMode, ComfortAction, OverheatProtection, Seat};
+
+    let server = MockServer::start().await;
+    for command in [
+        "remote_seat_heater_request",
+        "remote_steering_wheel_heater_request",
+        "set_preconditioning_max",
+        "set_climate_keeper_mode",
+        "set_cabin_overheat_protection",
+    ] {
+        mount_command(&server, command, command_result(true, ""), 1).await;
+    }
+
+    let mut api = mock_fleet_api(&server);
+    for action in [
+        ComfortAction::SeatHeat { seat: Seat::RearCenter, level: 3 },
+        ComfortAction::SteeringWheelHeat(true),
+        ComfortAction::MaxDefrost(true),
+        ComfortAction::Keeper(ClimateKeeperMode::Camp),
+        ComfortAction::OverheatProtection(OverheatProtection::Off),
+    ] {
+        api.send_comfort_command(VIN, action, "user-token")
+            .await
+            .expect("comfort command accepted");
+    }
+
+    assert_eq!(
+        request_log(&server).await,
+        vec![
+            r#"remote_seat_heater_request {"level":3,"seat_position":4}"#,
+            r#"remote_steering_wheel_heater_request {"on":true}"#,
+            r#"set_preconditioning_max {"manual_override":false,"on":true}"#,
+            r#"set_climate_keeper_mode {"climate_keeper_mode":3,"manual_override":false}"#,
+            r#"set_cabin_overheat_protection {"fan_only":false,"on":false}"#,
+        ]
+    );
+}
+
+#[tokio::test]
 async fn charge_port_commands_post_open_and_close() {
     let server = MockServer::start().await;
     mount_command(&server, "charge_port_door_open", command_result(true, ""), 1).await;

@@ -237,6 +237,249 @@ impl SentryAction {
     }
 }
 
+/// A seat with a heater, as the Fleet API and the car name them (left is the driver's side
+/// in left-hand-drive cars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seat {
+    FrontLeft,
+    FrontRight,
+    RearLeft,
+    RearCenter,
+    RearRight,
+}
+
+impl Seat {
+    pub const ALL: [Seat; 5] = [
+        Seat::FrontLeft,
+        Seat::FrontRight,
+        Seat::RearLeft,
+        Seat::RearCenter,
+        Seat::RearRight,
+    ];
+
+    /// `seat_position` in the body of `remote_seat_heater_request`.
+    pub fn api_index(self) -> u8 {
+        match self {
+            Self::FrontLeft => 0,
+            Self::FrontRight => 1,
+            Self::RearLeft => 2,
+            Self::RearCenter => 4,
+            Self::RearRight => 5,
+        }
+    }
+
+    /// Name on the command line.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::FrontLeft => "front-left",
+            Self::FrontRight => "front-right",
+            Self::RearLeft => "rear-left",
+            Self::RearCenter => "rear-center",
+            Self::RearRight => "rear-right",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FrontLeft => "Front left seat",
+            Self::FrontRight => "Front right seat",
+            Self::RearLeft => "Rear left seat",
+            Self::RearCenter => "Rear center seat",
+            Self::RearRight => "Rear right seat",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug {
+            "driver" => Some(Self::FrontLeft),
+            "passenger" => Some(Self::FrontRight),
+            other => Self::ALL.into_iter().find(|seat| seat.slug() == other),
+        }
+    }
+}
+
+/// Highest seat heater level; 0 is off.
+pub const MAX_SEAT_HEAT_LEVEL: u8 = 3;
+
+/// What `set_climate_keeper_mode` keeps the climate doing after everyone leaves the car.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClimateKeeperMode {
+    Off,
+    Keep,
+    Dog,
+    Camp,
+}
+
+impl ClimateKeeperMode {
+    pub const ALL: [ClimateKeeperMode; 4] = [Self::Off, Self::Keep, Self::Dog, Self::Camp];
+
+    /// `climate_keeper_mode` in the command body, and the value in the protocol enum.
+    pub fn api_value(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Keep => 1,
+            Self::Dog => 2,
+            Self::Camp => 3,
+        }
+    }
+
+    /// As `climate_state.climate_keeper_mode` reports it, and as the command line takes it.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Keep => "keep",
+            Self::Dog => "dog",
+            Self::Camp => "camp",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Keep => "keep",
+            Self::Dog => "dog mode",
+            Self::Camp => "camp mode",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        let slug = slug.to_ascii_lowercase();
+        Self::ALL.into_iter().find(|mode| mode.slug() == slug)
+    }
+}
+
+/// Cabin overheat protection setting (`set_cabin_overheat_protection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverheatProtection {
+    Off,
+    On,
+    /// Fan without air conditioning. Not every car supports it.
+    FanOnly,
+}
+
+impl OverheatProtection {
+    pub const ALL: [OverheatProtection; 3] = [Self::Off, Self::On, Self::FanOnly];
+
+    pub fn on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub fn fan_only(self) -> bool {
+        matches!(self, Self::FanOnly)
+    }
+
+    /// As `climate_state.cabin_overheat_protection` reports it.
+    pub fn api_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::On => "On",
+            Self::FanOnly => "FanOnly",
+        }
+    }
+
+    /// Name on the command line.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::FanOnly => "fan",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::FanOnly => "fan only",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.slug() == slug)
+    }
+
+    pub fn from_api_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.api_name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// A climate comfort command: everything beyond climate on/off and the target temperature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComfortAction {
+    /// `level` is 0 (off) to [`MAX_SEAT_HEAT_LEVEL`].
+    SeatHeat { seat: Seat, level: u8 },
+    SteeringWheelHeat(bool),
+    /// Max defrost: full heat on the windscreen and windows.
+    MaxDefrost(bool),
+    Keeper(ClimateKeeperMode),
+    OverheatProtection(OverheatProtection),
+}
+
+impl ComfortAction {
+    pub fn command_name(self) -> &'static str {
+        match self {
+            Self::SeatHeat { .. } => "remote_seat_heater_request",
+            Self::SteeringWheelHeat(_) => "remote_steering_wheel_heater_request",
+            Self::MaxDefrost(_) => "set_preconditioning_max",
+            Self::Keeper(_) => "set_climate_keeper_mode",
+            Self::OverheatProtection(_) => "set_cabin_overheat_protection",
+        }
+    }
+
+    /// Body of the Fleet API (or proxy) request.
+    pub fn command_body(self) -> serde_json::Value {
+        match self {
+            Self::SeatHeat { seat, level } => {
+                serde_json::json!({ "seat_position": seat.api_index(), "level": level })
+            }
+            Self::SteeringWheelHeat(on) => serde_json::json!({ "on": on }),
+            Self::MaxDefrost(on) => serde_json::json!({ "on": on, "manual_override": false }),
+            Self::Keeper(mode) => {
+                serde_json::json!({ "climate_keeper_mode": mode.api_value(), "manual_override": false })
+            }
+            Self::OverheatProtection(mode) => {
+                serde_json::json!({ "on": mode.on(), "fan_only": mode.fan_only() })
+            }
+        }
+    }
+
+    /// Status line while the command runs.
+    pub fn pending_message(self) -> String {
+        match self {
+            Self::SeatHeat { seat, level: 0 } => format!("Turning {} heat off...", seat.label().to_lowercase()),
+            Self::SeatHeat { seat, level } => {
+                format!("Setting {} heat to {level}...", seat.label().to_lowercase())
+            }
+            Self::SteeringWheelHeat(true) => "Turning steering wheel heat on...".into(),
+            Self::SteeringWheelHeat(false) => "Turning steering wheel heat off...".into(),
+            Self::MaxDefrost(true) => "Turning max defrost on...".into(),
+            Self::MaxDefrost(false) => "Turning max defrost off...".into(),
+            Self::Keeper(mode) => format!("Setting climate keeper to {}...", mode.label()),
+            Self::OverheatProtection(mode) => {
+                format!("Setting cabin overheat protection to {}...", mode.label())
+            }
+        }
+    }
+
+    /// Status line once the car has accepted the command.
+    pub fn success_message(self) -> String {
+        match self {
+            Self::SeatHeat { seat, level: 0 } => format!("{} heat off", seat.label()),
+            Self::SeatHeat { seat, level } => format!("{} heat set to {level}", seat.label()),
+            Self::SteeringWheelHeat(true) => "Steering wheel heat on".into(),
+            Self::SteeringWheelHeat(false) => "Steering wheel heat off".into(),
+            Self::MaxDefrost(true) => "Max defrost on".into(),
+            Self::MaxDefrost(false) => "Max defrost off".into(),
+            Self::Keeper(mode) => format!("Climate keeper set to {}", mode.label()),
+            Self::OverheatProtection(mode) => {
+                format!("Cabin overheat protection set to {}", mode.label())
+            }
+        }
+    }
+}
+
 /// Fleet `charge_port_door_open` / `charge_port_door_close` commands.
 ///
 /// With a cable plugged in, opening the port unlocks the connector instead.
@@ -275,6 +518,43 @@ mod tests {
         is_charge_session_complete_reason, nudge_charge_limit_percent, parse_charge_already_active,
         ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction, SentryAction, WindowAction,
     };
+
+    #[test]
+    fn comfort_actions_build_the_bodies_the_fleet_api_expects() {
+        use super::{ClimateKeeperMode, ComfortAction, OverheatProtection, Seat};
+        use serde_json::json;
+
+        let rear_right = ComfortAction::SeatHeat { seat: Seat::RearRight, level: 2 };
+        assert_eq!(rear_right.command_name(), "remote_seat_heater_request");
+        assert_eq!(rear_right.command_body(), json!({ "seat_position": 5, "level": 2 }));
+        assert_eq!(
+            ComfortAction::Keeper(ClimateKeeperMode::Dog).command_body(),
+            json!({ "climate_keeper_mode": 2, "manual_override": false })
+        );
+        assert_eq!(
+            ComfortAction::OverheatProtection(OverheatProtection::FanOnly).command_body(),
+            json!({ "on": true, "fan_only": true })
+        );
+        assert_eq!(
+            ComfortAction::OverheatProtection(OverheatProtection::Off).command_body(),
+            json!({ "on": false, "fan_only": false })
+        );
+    }
+
+    #[test]
+    fn seats_and_modes_parse_from_their_command_line_names() {
+        use super::{ClimateKeeperMode, OverheatProtection, Seat};
+
+        assert_eq!(Seat::from_slug("driver"), Some(Seat::FrontLeft));
+        assert_eq!(Seat::from_slug("rear-center"), Some(Seat::RearCenter));
+        assert_eq!(Seat::from_slug("trunk"), None);
+        assert_eq!(ClimateKeeperMode::from_slug("Dog"), Some(ClimateKeeperMode::Dog));
+        assert_eq!(OverheatProtection::from_slug("fan"), Some(OverheatProtection::FanOnly));
+        assert_eq!(
+            OverheatProtection::from_api_name("FanOnly"),
+            Some(OverheatProtection::FanOnly)
+        );
+    }
 
     #[test]
     fn from_port_open_closes_only_a_known_open_port() {
