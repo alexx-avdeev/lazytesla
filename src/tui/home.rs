@@ -235,11 +235,23 @@ fn detail_lines(details: &VehicleDetails) -> Vec<Line<'_>> {
             "Windows",
             details.windows_status_label(),
         )),
+        Line::from(format_option_str(
+            "Doors and trunks",
+            closures_label(details).as_deref(),
+        )),
         Line::from(format_option_bool("Sentry mode", details.sentry_mode)),
+        Line::from(format_option_str(
+            "Tire pressure",
+            tire_pressure_label(details).as_deref(),
+        )),
         Line::from(format_option_f64("Odometer", details.odometer, "mi")),
         Line::from(format_option_str(
             "Software version",
             details.car_version.as_deref(),
+        )),
+        Line::from(format_option_str(
+            "Software update",
+            software_update_label(details).as_deref(),
         )),
         Line::from(""),
         Line::from(Span::styled("Climate", Style::default().fg(Color::Yellow))),
@@ -334,6 +346,70 @@ fn seat_heat_label(details: &VehicleDetails) -> Option<String> {
         "off".into()
     } else {
         on.join(", ")
+    })
+}
+
+const PSI_PER_BAR: f64 = 14.503_773_8;
+
+/// "closed", or the doors and trunks that are open.
+fn closures_label(details: &VehicleDetails) -> Option<String> {
+    let open = details.open_closures()?;
+    Some(if open.is_empty() {
+        "closed".into()
+    } else {
+        format!("open: {}", open.join(", "))
+    })
+}
+
+/// Pressures front left, front right, rear left, rear right, in the unit the car displays.
+fn tire_pressure_label(details: &VehicleDetails) -> Option<String> {
+    let pressures = details.tire_pressures()?;
+    let values: Vec<String> = if details.tire_pressure_in_bar() {
+        pressures.iter().map(|bar| format!("{bar:.1}")).collect()
+    } else {
+        pressures
+            .iter()
+            .map(|bar| format!("{:.0}", bar * PSI_PER_BAR))
+            .collect()
+    };
+    let unit = if details.tire_pressure_in_bar() {
+        "bar"
+    } else {
+        "psi"
+    };
+    let warning = if details.tire_pressure_warning == Some(true) {
+        ", low pressure warning"
+    } else {
+        ""
+    };
+    Some(format!(
+        "FL {} · FR {} · RL {} · RR {} {unit}{warning}",
+        values[0], values[1], values[2], values[3]
+    ))
+}
+
+/// "none", or the waiting update's version and how far along it is.
+fn software_update_label(details: &VehicleDetails) -> Option<String> {
+    let status = details.software_update_status.as_deref()?;
+    let percent = |value: Option<u8>| value.map(|p| format!(" {p}%")).unwrap_or_default();
+    let state = match status {
+        "" => return Some("none".into()),
+        "available" => "ready to install".to_string(),
+        "scheduled" => "scheduled".to_string(),
+        "downloading" => format!(
+            "downloading{}",
+            percent(details.software_update_download_percent)
+        ),
+        "downloading_wifi_wait" => "waiting for Wi-Fi".to_string(),
+        "installing" => format!(
+            "installing{}",
+            percent(details.software_update_install_percent)
+        ),
+        other => other.replace('_', " "),
+    };
+    Some(match details.software_update_version.as_deref() {
+        Some(version) => format!("{version}, {state}"),
+        None => state,
     })
 }
 
@@ -856,6 +932,61 @@ mod tests {
         assert_eq!(format_minutes(45), "45 min");
         assert_eq!(format_minutes(120), "2 h");
         assert_eq!(format_minutes(95), "1 h 35 min");
+    }
+
+    #[test]
+    fn closures_label_lists_what_is_open() {
+        let mut details = details(serde_json::json!({}));
+        assert_eq!(closures_label(&details), None);
+        details.driver_front_door_open = Some(false);
+        details.trunk_open = Some(false);
+        assert_eq!(closures_label(&details).as_deref(), Some("closed"));
+        details.driver_front_door_open = Some(true);
+        details.trunk_open = Some(true);
+        assert_eq!(
+            closures_label(&details).as_deref(),
+            Some("open: driver door, trunk")
+        );
+    }
+
+    #[test]
+    fn tire_pressure_label_follows_the_cars_unit() {
+        let mut details = details(serde_json::json!({}));
+        assert_eq!(tire_pressure_label(&details), None);
+        details.tire_pressure_fl = Some(2.85);
+        details.tire_pressure_fr = Some(2.875);
+        details.tire_pressure_rl = Some(2.825);
+        details.tire_pressure_rr = Some(2.875);
+        assert_eq!(
+            tire_pressure_label(&details).as_deref(),
+            Some("FL 41 · FR 42 · RL 41 · RR 42 psi")
+        );
+        details.tire_pressure_units = Some("Bar".into());
+        details.tire_pressure_warning = Some(true);
+        assert_eq!(
+            tire_pressure_label(&details).as_deref(),
+            Some("FL 2.9 · FR 2.9 · RL 2.8 · RR 2.9 bar, low pressure warning")
+        );
+    }
+
+    #[test]
+    fn software_update_label_describes_the_waiting_update() {
+        let mut details = details(serde_json::json!({}));
+        assert_eq!(software_update_label(&details), None);
+        details.software_update_status = Some(String::new());
+        assert_eq!(software_update_label(&details).as_deref(), Some("none"));
+        details.software_update_status = Some("available".into());
+        details.software_update_version = Some("2026.44.25.15".into());
+        assert_eq!(
+            software_update_label(&details).as_deref(),
+            Some("2026.44.25.15, ready to install")
+        );
+        details.software_update_status = Some("installing".into());
+        details.software_update_install_percent = Some(40);
+        assert_eq!(
+            software_update_label(&details).as_deref(),
+            Some("2026.44.25.15, installing 40%")
+        );
     }
 
     #[test]
