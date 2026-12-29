@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::api::{
     format_temp, is_actively_charging, ChargeAction, ChargeAlreadyActive, ChargeCommandResult,
-    ChargePortAction,
+    ChargePortAction, ComfortAction,
     ClimateAction, FleetApi, LockAction, SentryAction, VehicleDetails, WindowAction,
 };
 use crate::config::Config;
@@ -45,6 +45,7 @@ pub enum VehicleCommand {
         amps: u8,
     },
     ChargePort(ChargePortAction),
+    Comfort(ComfortAction),
 }
 
 impl VehicleCommand {
@@ -75,6 +76,7 @@ impl VehicleCommand {
             Self::SetChargingAmps { amps } => format!("Setting charging current to {amps} A..."),
             Self::ChargePort(ChargePortAction::Open) => "Opening charge port...".into(),
             Self::ChargePort(ChargePortAction::Close) => "Closing charge port...".into(),
+            Self::Comfort(action) => action.pending_message(),
         }
     }
 }
@@ -179,6 +181,7 @@ async fn execute(
         VehicleCommand::ChargePort(action) => {
             api.send_charge_port_command(vin, *action, token).await
         }
+        VehicleCommand::Comfort(action) => api.send_comfort_command(vin, *action, token).await,
         VehicleCommand::Charge(action) => {
             return execute_charge(&mut api, vin, token, *action, tx).await;
         }

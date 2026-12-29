@@ -24,6 +24,7 @@ use crate::api::{
     VehicleRefreshResult,
     WindowAction,
 };
+use crate::comfort_menu::{self, ComfortRow};
 use crate::help_menu::{HelpEntry, HomeCommand, HELP_ENTRIES};
 use crate::auth::oauth::{OAuthClient, TokenSet};
 use crate::auth::store::{fresh_tokens, StoredTokens, TokenStore};
@@ -72,6 +73,8 @@ pub struct App {
     pub temp_input: Option<String>,
     pub charge_limit_input: Option<String>,
     pub charging_amps_input: Option<String>,
+    /// Selected row of the climate comfort screen; `None` when closed.
+    pub comfort_selection: Option<usize>,
     /// Selected index in the `?` help modal; `None` when closed.
     pub help_selection: Option<usize>,
     pending_commands: u32,
@@ -102,6 +105,7 @@ impl App {
             temp_input: None,
             charge_limit_input: None,
             charging_amps_input: None,
+            comfort_selection: None,
             help_selection: None,
             pending_commands: 0,
             config,
@@ -566,6 +570,12 @@ impl App {
                 }
                 format!("Charging current set to {amps} A")
             }
+            VehicleCommand::Comfort(action) => {
+                if let Some(details) = cached.as_mut() {
+                    details.apply_comfort(action);
+                }
+                action.success_message()
+            }
             VehicleCommand::ChargePort(action) => {
                 if let Some(details) = cached.as_mut() {
                     details.charge_port_door_open = Some(action.port_open());
@@ -598,6 +608,7 @@ impl App {
         self.is_editing_temp()
             || self.is_editing_charge_limit()
             || self.is_editing_charging_amps()
+            || self.is_comfort_open()
             || self.is_help_open()
     }
 
@@ -673,6 +684,56 @@ impl App {
         let default = details.charge_limit_soc.unwrap_or(80);
         self.charge_limit_input = Some(default.to_string());
         self.status_message.clear();
+    }
+
+    pub fn is_comfort_open(&self) -> bool {
+        self.comfort_selection.is_some()
+    }
+
+    /// Rows of the comfort screen for the selected vehicle.
+    pub fn comfort_rows(&self) -> Vec<ComfortRow> {
+        self.selected_vehicle_details()
+            .map(comfort_menu::rows)
+            .unwrap_or_default()
+    }
+
+    pub fn open_comfort(&mut self) {
+        if self.is_modal_open() {
+            return;
+        }
+        if self.selected_vehicle_details().is_none() {
+            self.status_message = "No vehicle details available. Press r to refresh.".into();
+            return;
+        }
+        self.comfort_selection = Some(0);
+        self.status_message.clear();
+    }
+
+    pub fn close_comfort(&mut self) {
+        self.comfort_selection = None;
+    }
+
+    pub fn move_comfort_selection(&mut self, delta: isize) {
+        let count = self.comfort_rows().len() as isize;
+        if let Some(selection) = self.comfort_selection.as_mut()
+            && count > 0
+        {
+            *selection = (*selection as isize + delta).rem_euclid(count) as usize;
+        }
+    }
+
+    /// Change the selected comfort row by `delta` options. Commands run one at a time, so
+    /// nothing is sent while another is still running.
+    pub fn comfort_step_request(&mut self, delta: i32, wrap: bool) -> Option<CommandRequest> {
+        let row = *self.comfort_rows().get(self.comfort_selection?)?;
+        if self.pending_commands > 0 {
+            self.status_message = "Wait for the previous command to finish".into();
+            return None;
+        }
+        let action = row.step(self.selected_vehicle_details()?, delta, wrap)?;
+        let request = self.command_request(VehicleCommand::Comfort(action))?;
+        self.begin_command(&request.command);
+        Some(request)
     }
 
     pub fn begin_charging_amps_input(&mut self) {
@@ -1037,6 +1098,7 @@ mod tests {
             temp_input: None,
             charge_limit_input: None,
             charging_amps_input: None,
+            comfort_selection: None,
             help_selection: None,
             pending_commands: 0,
             config: test_config(),
@@ -1114,6 +1176,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
             odometer: Some(12_345.0),
             car_version: Some("2024.1".into()),
             inside_temp: Some(21.0),
@@ -1243,6 +1315,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1295,6 +1377,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1346,6 +1438,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1398,6 +1500,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1449,6 +1561,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1511,6 +1633,16 @@ mod tests {
                 charger_power: None,
                 minutes_to_full_charge: None,
                 charge_port_door_open: None,
+                seat_heater_left: None,
+                seat_heater_right: None,
+                seat_heater_rear_left: None,
+                seat_heater_rear_center: None,
+                seat_heater_rear_right: None,
+                steering_wheel_heater: None,
+                defrost_mode: None,
+                climate_keeper_mode: None,
+                cabin_overheat_protection: None,
+                supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1561,6 +1693,16 @@ mod tests {
                 charger_power: None,
                 minutes_to_full_charge: None,
                 charge_port_door_open: None,
+                seat_heater_left: None,
+                seat_heater_right: None,
+                seat_heater_rear_left: None,
+                seat_heater_rear_center: None,
+                seat_heater_rear_right: None,
+                steering_wheel_heater: None,
+                defrost_mode: None,
+                climate_keeper_mode: None,
+                cabin_overheat_protection: None,
+                supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1618,6 +1760,16 @@ mod tests {
                 charger_power: None,
                 minutes_to_full_charge: None,
                 charge_port_door_open: None,
+                seat_heater_left: None,
+                seat_heater_right: None,
+                seat_heater_rear_left: None,
+                seat_heater_rear_center: None,
+                seat_heater_rear_right: None,
+                steering_wheel_heater: None,
+                defrost_mode: None,
+                climate_keeper_mode: None,
+                cabin_overheat_protection: None,
+                supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1708,6 +1860,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1761,6 +1923,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1822,6 +1994,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1874,6 +2056,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1926,6 +2118,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -1978,6 +2180,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2030,6 +2242,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2084,6 +2306,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2136,6 +2368,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2181,6 +2423,43 @@ mod tests {
         app.vehicle_details_cache
             .insert("5YJSA11111111111".into(), details);
         app
+    }
+
+    #[test]
+    fn comfort_screen_sends_one_change_at_a_time_and_records_the_result() {
+        use crate::api::{ComfortAction, Seat};
+
+        let mut app = app_with_charging_details(None, None);
+        let vin = "5YJSA11111111111";
+        {
+            let details = app.vehicle_details_cache.get_mut(vin).unwrap();
+            details.seat_heater_left = Some(0);
+            details.seat_heater_right = Some(0);
+        }
+
+        app.open_comfort();
+        assert!(app.is_comfort_open());
+        app.move_comfort_selection(1);
+
+        let request = app.comfort_step_request(1, false).expect("request");
+        let expected = ComfortAction::SeatHeat { seat: Seat::FrontRight, level: 1 };
+        assert_eq!(request.command, VehicleCommand::Comfort(expected));
+
+        // The first command is still running.
+        assert!(app.comfort_step_request(1, false).is_none());
+        assert_eq!(app.status_message, "Wait for the previous command to finish");
+
+        app.apply_command_outcome(CommandOutcome::new(
+            vin,
+            request.command,
+            Ok(CommandSuccess::Done),
+        ));
+        assert_eq!(app.vehicle_details_cache[vin].seat_heater_right, Some(1));
+        assert_eq!(app.status_message, "Front right seat heat set to 1");
+
+        // Off is the first option: stepping down from it changes nothing.
+        app.move_comfort_selection(-1);
+        assert!(app.comfort_step_request(-1, false).is_none());
     }
 
     #[test]
@@ -2267,6 +2546,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2333,6 +2622,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,
@@ -2424,6 +2723,16 @@ mod tests {
             charger_power: None,
             minutes_to_full_charge: None,
             charge_port_door_open: None,
+            seat_heater_left: None,
+            seat_heater_right: None,
+            seat_heater_rear_left: None,
+            seat_heater_rear_center: None,
+            seat_heater_rear_right: None,
+            steering_wheel_heater: None,
+            defrost_mode: None,
+            climate_keeper_mode: None,
+            cabin_overheat_protection: None,
+            supports_fan_only_cabin_overheat_protection: None,
                 odometer: None,
                 car_version: None,
                 inside_temp: None,

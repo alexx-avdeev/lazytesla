@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 
-use crate::api::{format_temp, VehicleDetails};
+use crate::api::{format_temp, Seat, VehicleDetails};
 use crate::app::{App, VehiclesStatus};
 use crate::util::{format_local_timestamp, mask_vin};
 
@@ -29,6 +29,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_charge_limit_modal(frame, area, app);
     } else if app.is_editing_charging_amps() {
         draw_charging_amps_modal(frame, area, app);
+    } else if app.is_comfort_open() {
+        draw_comfort_modal(frame, area, app);
     } else if app.is_help_open() {
         draw_help_modal(frame, area, app);
     }
@@ -257,6 +259,23 @@ fn detail_lines(details: &VehicleDetails) -> Vec<Line<'_>> {
             details.outside_temp,
             temp_unit,
         )),
+        Line::from(format_option_str(
+            "Seat heat",
+            seat_heat_label(details).as_deref(),
+        )),
+        Line::from(format_option_bool(
+            "Steering wheel heat",
+            details.steering_wheel_heater,
+        )),
+        Line::from(format_option_bool("Max defrost", details.max_defrost_on())),
+        Line::from(format_option_str(
+            "Keep climate on",
+            details.keeper_mode().map(|mode| mode.label()),
+        )),
+        Line::from(format_option_str(
+            "Overheat protection",
+            details.overheat_protection().map(|mode| mode.label()),
+        )),
         Line::from(""),
         Line::from(format!(
             "Updated at {}",
@@ -286,6 +305,36 @@ fn charger_label(details: &VehicleDetails) -> Option<String> {
         label.push_str(&format!(" ({amps} A, {volts} V)"));
     }
     Some(label)
+}
+
+/// The seats whose heaters are on, such as "front left high, rear right low". `None` when
+/// the car reported no seat heaters at all.
+fn seat_heat_label(details: &VehicleDetails) -> Option<String> {
+    let reported: Vec<(Seat, u8)> = Seat::ALL
+        .into_iter()
+        .filter_map(|seat| details.seat_heat(seat).map(|level| (seat, level)))
+        .collect();
+    if reported.is_empty() {
+        return None;
+    }
+
+    let on: Vec<String> = reported
+        .iter()
+        .filter(|(_, level)| *level > 0)
+        .map(|(seat, level)| {
+            let level = match level {
+                1 => "low",
+                2 => "medium",
+                _ => "high",
+            };
+            format!("{} {level}", seat.slug().replace('-', " "))
+        })
+        .collect();
+    Some(if on.is_empty() {
+        "off".into()
+    } else {
+        on.join(", ")
+    })
 }
 
 fn format_minutes(minutes: i32) -> String {
@@ -527,6 +576,83 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+fn draw_comfort_modal(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(details) = app.selected_vehicle_details() else {
+        return;
+    };
+    let rows = app.comfort_rows();
+    let selected = app.comfort_selection.unwrap_or(0);
+    // Seat and wheel heaters only run while the climate does.
+    let climate_off = details.climate_on != Some(true);
+
+    let height = (rows.len() as u16)
+        .saturating_add(if climate_off { 4 } else { 2 })
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let width = 52u16.min(area.width.saturating_sub(2).max(30));
+    let modal_area = centered_rect(width, height, area);
+
+    frame.render_widget(Clear, modal_area);
+
+    let hints = Line::from(vec![
+        Span::raw("[ "),
+        Span::styled("↑/↓", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(" move  "),
+        Span::styled("←/→", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(" change  "),
+        Span::styled("Esc", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(" close ]"),
+    ])
+    .centered();
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(Span::styled(
+            " Climate comfort ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(hints);
+
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    let label_width = (inner.width as usize).saturating_sub(16);
+    let mut items: Vec<ListItem> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let options = row.options(details);
+            let value = row
+                .current(details)
+                .and_then(|current| options.get(current).copied())
+                .unwrap_or("—");
+            let line = format!(" {:<label_width$} ‹ {:^9} ›", row.label(), value);
+            let style = if index == selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(line).style(style)
+        })
+        .collect();
+
+    if climate_off {
+        items.push(ListItem::new(""));
+        items.push(
+            ListItem::new(" Seat and wheel heat need the climate on (c).")
+                .style(Style::default().fg(Color::DarkGray)),
+        );
+    }
+
+    frame.render_widget(List::new(items), inner);
+}
+
 fn draw_help_modal(frame: &mut Frame, area: Rect, app: &App) {
     let entries = app.help_entries();
     let selected = app.help_selected_index().unwrap_or(0);
@@ -587,7 +713,20 @@ fn draw_help_modal(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let help = if app.is_help_open() {
+    let help = if app.is_comfort_open() {
+        Paragraph::new(Line::from(vec![
+            Span::styled("↑/↓", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" move   "),
+            Span::styled("←/→", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" change   "),
+            Span::styled("Enter", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" next value   "),
+            Span::styled("Esc", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" close   "),
+            Span::styled("q", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" quit"),
+        ]))
+    } else if app.is_help_open() {
         Paragraph::new(Line::from(vec![
             Span::styled("↑/↓", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" move   "),
@@ -624,6 +763,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::raw(" climate   "),
             Span::styled("t", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" temp   "),
+            Span::styled("h", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" comfort   "),
             Span::styled("b", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw(" limit   "),
             Span::styled("a", Style::default().add_modifier(Modifier::BOLD)),
@@ -692,6 +833,22 @@ mod tests {
             .unwrap()
             .extend(json.as_object().unwrap().clone());
         serde_json::from_value(base).expect("details")
+    }
+
+    #[test]
+    fn seat_heat_label_names_only_the_seats_that_are_on() {
+        let some_on = details(serde_json::json!({
+            "seat_heater_left": 3, "seat_heater_right": 0, "seat_heater_rear_right": 1
+        }));
+        assert_eq!(
+            seat_heat_label(&some_on).as_deref(),
+            Some("front left high, rear right low")
+        );
+
+        let all_off = details(serde_json::json!({ "seat_heater_left": 0, "seat_heater_right": 0 }));
+        assert_eq!(seat_heat_label(&all_off).as_deref(), Some("off"));
+
+        assert_eq!(seat_heat_label(&details(serde_json::json!({}))), None);
     }
 
     #[test]

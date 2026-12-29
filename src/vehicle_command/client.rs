@@ -101,6 +101,24 @@ impl VehicleCommandClient {
         .await
     }
 
+    /// Send an already-encoded car-server action (see [`climate`]), waking the car first.
+    pub async fn send_car_server_action(
+        &mut self,
+        vin: &str,
+        access_token: &str,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        self.fleet.wake_up(vin, access_token).await?;
+        self.send_domain_action(
+            vin,
+            access_token,
+            Domain::Infotainment,
+            payload,
+            ResponseKind::CarServer,
+        )
+        .await
+    }
+
     pub async fn set_charging_amps(
         &mut self,
         vin: &str,

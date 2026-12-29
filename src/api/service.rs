@@ -7,7 +7,7 @@ use crate::api::commands::{
     charge_session_complete_message, is_actively_charging, is_already_set_reason,
     is_charge_complete_state, is_charge_session_complete_reason, nudge_charge_limit_percent,
     parse_charge_already_active, ChargeAction, ChargeAlreadyActive, ClimateAction, LockAction,
-    ChargePortAction, SentryAction, WindowAction,
+    ChargePortAction, ComfortAction, SentryAction, WindowAction,
 };
 use serde_json::json;
 use crate::api::details::VehicleDetails;
@@ -165,6 +165,48 @@ impl FleetApi {
                 action.command_name(),
                 access_token,
                 self.proxy_configured,
+            )
+            .await
+    }
+
+    /// Seat and steering wheel heat, max defrost, climate keeper, cabin overheat protection.
+    pub async fn send_comfort_command(
+        &mut self,
+        vin: &str,
+        action: ComfortAction,
+        access_token: &str,
+    ) -> Result<()> {
+        if let Some(vcp) = &mut self.vcp {
+            use crate::vehicle_command::climate;
+            let payload = match action {
+                ComfortAction::SeatHeat { seat, level } => {
+                    climate::build_seat_heater_action(seat.api_index(), level)
+                }
+                ComfortAction::SteeringWheelHeat(on) => {
+                    climate::build_steering_wheel_heater_action(on)
+                }
+                ComfortAction::MaxDefrost(on) => climate::build_preconditioning_max_action(on),
+                ComfortAction::Keeper(mode) => {
+                    climate::build_climate_keeper_action(mode.api_value())
+                }
+                ComfortAction::OverheatProtection(mode) => {
+                    climate::build_cabin_overheat_protection_action(mode.on(), mode.fan_only())
+                }
+            }
+            .map_err(map_vehicle_command_error)?;
+            return vcp
+                .send_car_server_action(vin, access_token, payload)
+                .await
+                .map_err(map_vehicle_command_error);
+        }
+
+        self.command
+            .send_command_with_body(
+                vin,
+                action.command_name(),
+                access_token,
+                self.proxy_configured,
+                action.command_body(),
             )
             .await
     }
