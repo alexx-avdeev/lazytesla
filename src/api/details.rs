@@ -241,15 +241,9 @@ impl VehicleDetails {
                 .charge_state
                 .as_ref()
                 .and_then(|c| c.charging_state.clone()),
-            battery_range: raw
-                .charge_state
-                .as_ref()
-                .and_then(|c| c.battery_range),
+            battery_range: raw.charge_state.as_ref().and_then(|c| c.battery_range),
             charge_rate: raw.charge_state.as_ref().and_then(|c| c.charge_rate),
-            charge_limit_soc: raw
-                .charge_state
-                .as_ref()
-                .and_then(|c| c.charge_limit_soc),
+            charge_limit_soc: raw.charge_state.as_ref().and_then(|c| c.charge_limit_soc),
             charge_limit_soc_min: raw
                 .charge_state
                 .as_ref()
@@ -322,14 +316,8 @@ impl VehicleDetails {
                     .as_ref()
                     .and_then(|g| g.gui_temperature_units.as_deref()),
             ),
-            min_avail_temp_celsius: raw
-                .climate_state
-                .as_ref()
-                .and_then(|c| c.min_avail_temp),
-            max_avail_temp_celsius: raw
-                .climate_state
-                .as_ref()
-                .and_then(|c| c.max_avail_temp),
+            min_avail_temp_celsius: raw.climate_state.as_ref().and_then(|c| c.min_avail_temp),
+            max_avail_temp_celsius: raw.climate_state.as_ref().and_then(|c| c.max_avail_temp),
             temperature_units: raw
                 .gui_settings
                 .as_ref()
@@ -337,7 +325,9 @@ impl VehicleDetails {
             seat_heater_left: climate_level(&raw.climate_state, |c| c.seat_heater_left),
             seat_heater_right: climate_level(&raw.climate_state, |c| c.seat_heater_right),
             seat_heater_rear_left: climate_level(&raw.climate_state, |c| c.seat_heater_rear_left),
-            seat_heater_rear_center: climate_level(&raw.climate_state, |c| c.seat_heater_rear_center),
+            seat_heater_rear_center: climate_level(&raw.climate_state, |c| {
+                c.seat_heater_rear_center
+            }),
             seat_heater_rear_right: climate_level(&raw.climate_state, |c| c.seat_heater_rear_right),
             steering_wheel_heater: raw
                 .climate_state
@@ -408,6 +398,23 @@ impl VehicleDetails {
             .steering_wheel_heater
             .or(previous.steering_wheel_heater);
         self.defrost_mode = self.defrost_mode.or(previous.defrost_mode);
+        self.seat_heater_left = self.seat_heater_left.or(previous.seat_heater_left);
+        self.seat_heater_right = self.seat_heater_right.or(previous.seat_heater_right);
+        self.seat_heater_rear_left = self
+            .seat_heater_rear_left
+            .or(previous.seat_heater_rear_left);
+        self.seat_heater_rear_center = self
+            .seat_heater_rear_center
+            .or(previous.seat_heater_rear_center);
+        self.seat_heater_rear_right = self
+            .seat_heater_rear_right
+            .or(previous.seat_heater_rear_right);
+        if self.climate_keeper_mode.is_none() {
+            self.climate_keeper_mode = previous.climate_keeper_mode.clone();
+        }
+        if self.cabin_overheat_protection.is_none() {
+            self.cabin_overheat_protection = previous.cabin_overheat_protection.clone();
+        }
         self.supports_fan_only_cabin_overheat_protection = self
             .supports_fan_only_cabin_overheat_protection
             .or(previous.supports_fan_only_cabin_overheat_protection);
@@ -470,8 +477,7 @@ impl VehicleDetails {
     }
 
     pub fn target_temp_setting(&self) -> Option<f64> {
-        self.driver_temp_setting
-            .or(self.passenger_temp_setting)
+        self.driver_temp_setting.or(self.passenger_temp_setting)
     }
 
     pub fn temp_bounds(&self) -> temperature::CelsiusBounds {
@@ -494,7 +500,12 @@ impl VehicleDetails {
 
     /// Whether any reported window is open. `None` if no window data is available.
     pub fn any_window_open(&self) -> Option<bool> {
-        let states = [self.fd_window, self.fp_window, self.rd_window, self.rp_window];
+        let states = [
+            self.fd_window,
+            self.fp_window,
+            self.rd_window,
+            self.rp_window,
+        ];
         if states.iter().all(Option::is_none) {
             return None;
         }
@@ -565,7 +576,7 @@ fn convert_temp_for_setting(celsius: Option<f64>, gui_units: Option<&str>) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::{temperature, VehicleDataRaw, VehicleDetails};
+    use super::{VehicleDataRaw, VehicleDetails, temperature};
 
     #[test]
     fn reads_and_updates_climate_comfort_state() {
@@ -588,9 +599,15 @@ mod tests {
         assert_eq!(details.steering_wheel_heater, Some(true));
         assert_eq!(details.max_defrost_on(), Some(true));
         assert_eq!(details.keeper_mode(), Some(ClimateKeeperMode::Dog));
-        assert_eq!(details.overheat_protection(), Some(OverheatProtection::FanOnly));
+        assert_eq!(
+            details.overheat_protection(),
+            Some(OverheatProtection::FanOnly)
+        );
 
-        details.apply_comfort(ComfortAction::SeatHeat { seat: Seat::FrontRight, level: 2 });
+        details.apply_comfort(ComfortAction::SeatHeat {
+            seat: Seat::FrontRight,
+            level: 2,
+        });
         details.apply_comfort(ComfortAction::MaxDefrost(false));
         details.apply_comfort(ComfortAction::Keeper(ClimateKeeperMode::Off));
         details.apply_comfort(ComfortAction::OverheatProtection(OverheatProtection::On));
@@ -802,6 +819,9 @@ mod tests {
         previous.odometer = Some(12_345.0);
         previous.fd_window = Some(1);
         previous.battery_level = Some(10);
+        previous.seat_heater_left = Some(2);
+        previous.climate_keeper_mode = Some("dog".into());
+        previous.cabin_overheat_protection = Some("On".into());
         assert!(!details.is_older_than(&previous));
         previous.fetched_at = details.fetched_at + chrono::Duration::minutes(5);
         assert!(details.is_older_than(&previous));
@@ -810,6 +830,9 @@ mod tests {
         assert_eq!(details.odometer, Some(12_345.0));
         assert_eq!(details.fd_window, Some(1));
         assert_eq!(details.battery_level, Some(64));
+        assert_eq!(details.seat_heater_left, Some(2));
+        assert_eq!(details.climate_keeper_mode.as_deref(), Some("dog"));
+        assert_eq!(details.cabin_overheat_protection.as_deref(), Some("On"));
     }
 
     #[test]
