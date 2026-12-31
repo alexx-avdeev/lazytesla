@@ -55,6 +55,45 @@ pub struct VehicleDetails {
     pub sentry_mode: Option<bool>,
     pub odometer: Option<f64>,
     pub car_version: Option<String>,
+    /// Doors and trunks: `true` when open. `None` if the car did not report it.
+    #[serde(default)]
+    pub driver_front_door_open: Option<bool>,
+    #[serde(default)]
+    pub driver_rear_door_open: Option<bool>,
+    #[serde(default)]
+    pub passenger_front_door_open: Option<bool>,
+    #[serde(default)]
+    pub passenger_rear_door_open: Option<bool>,
+    #[serde(default)]
+    pub frunk_open: Option<bool>,
+    #[serde(default)]
+    pub trunk_open: Option<bool>,
+    /// Tire pressures in bar, whatever unit the car displays.
+    #[serde(default)]
+    pub tire_pressure_fl: Option<f64>,
+    #[serde(default)]
+    pub tire_pressure_fr: Option<f64>,
+    #[serde(default)]
+    pub tire_pressure_rl: Option<f64>,
+    #[serde(default)]
+    pub tire_pressure_rr: Option<f64>,
+    /// True when the car flags any tire as low.
+    #[serde(default)]
+    pub tire_pressure_warning: Option<bool>,
+    /// Unit the car displays pressures in: `Psi` or `Bar`.
+    #[serde(default)]
+    pub tire_pressure_units: Option<String>,
+    /// `available`, `scheduled`, `downloading`, `downloading_wifi_wait`, `installing`,
+    /// or empty when no update is waiting. `None` if unknown.
+    #[serde(default)]
+    pub software_update_status: Option<String>,
+    /// Version of the waiting update.
+    #[serde(default)]
+    pub software_update_version: Option<String>,
+    #[serde(default)]
+    pub software_update_download_percent: Option<u8>,
+    #[serde(default)]
+    pub software_update_install_percent: Option<u8>,
     pub inside_temp: Option<f64>,
     pub outside_temp: Option<f64>,
     pub climate_on: Option<bool>,
@@ -181,6 +220,79 @@ pub struct VehicleStateRaw {
     pub rp_window: Option<u8>,
     #[serde(default)]
     pub sentry_mode: Option<bool>,
+    /// Doors and trunks: 0 closed, non-zero open. `df`/`dr` are the driver side front and
+    /// rear, `pf`/`pr` the passenger side, `ft` the frunk and `rt` the trunk.
+    #[serde(default)]
+    pub df: Option<i64>,
+    #[serde(default)]
+    pub dr: Option<i64>,
+    #[serde(default)]
+    pub pf: Option<i64>,
+    #[serde(default)]
+    pub pr: Option<i64>,
+    #[serde(default)]
+    pub ft: Option<i64>,
+    #[serde(default)]
+    pub rt: Option<i64>,
+    /// Bar.
+    #[serde(default)]
+    pub tpms_pressure_fl: Option<f64>,
+    #[serde(default)]
+    pub tpms_pressure_fr: Option<f64>,
+    #[serde(default)]
+    pub tpms_pressure_rl: Option<f64>,
+    #[serde(default)]
+    pub tpms_pressure_rr: Option<f64>,
+    #[serde(default)]
+    pub tpms_soft_warning_fl: Option<bool>,
+    #[serde(default)]
+    pub tpms_soft_warning_fr: Option<bool>,
+    #[serde(default)]
+    pub tpms_soft_warning_rl: Option<bool>,
+    #[serde(default)]
+    pub tpms_soft_warning_rr: Option<bool>,
+    #[serde(default)]
+    pub tpms_hard_warning_fl: Option<bool>,
+    #[serde(default)]
+    pub tpms_hard_warning_fr: Option<bool>,
+    #[serde(default)]
+    pub tpms_hard_warning_rl: Option<bool>,
+    #[serde(default)]
+    pub tpms_hard_warning_rr: Option<bool>,
+    #[serde(default)]
+    pub software_update: Option<SoftwareUpdateRaw>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SoftwareUpdateRaw {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub download_perc: Option<i64>,
+    #[serde(default)]
+    pub install_perc: Option<i64>,
+}
+
+impl VehicleStateRaw {
+    /// Whether any tire has a pressure warning. `None` if the car reported no flags.
+    fn tire_pressure_warning(&self) -> Option<bool> {
+        let flags = [
+            self.tpms_soft_warning_fl,
+            self.tpms_soft_warning_fr,
+            self.tpms_soft_warning_rl,
+            self.tpms_soft_warning_rr,
+            self.tpms_hard_warning_fl,
+            self.tpms_hard_warning_fr,
+            self.tpms_hard_warning_rl,
+            self.tpms_hard_warning_rr,
+        ];
+        if flags.iter().all(Option::is_none) {
+            return None;
+        }
+        Some(flags.contains(&Some(true)))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -225,6 +337,8 @@ pub struct ClimateStateRaw {
 pub struct GuiSettingsRaw {
     #[serde(default)]
     pub gui_temperature_units: Option<String>,
+    #[serde(default)]
+    pub gui_tirepressure_units: Option<String>,
 }
 
 impl VehicleDetails {
@@ -287,6 +401,38 @@ impl VehicleDetails {
                 .vehicle_state
                 .as_ref()
                 .and_then(|v| v.car_version.clone()),
+            driver_front_door_open: closure_open(&raw.vehicle_state, |v| v.df),
+            driver_rear_door_open: closure_open(&raw.vehicle_state, |v| v.dr),
+            passenger_front_door_open: closure_open(&raw.vehicle_state, |v| v.pf),
+            passenger_rear_door_open: closure_open(&raw.vehicle_state, |v| v.pr),
+            frunk_open: closure_open(&raw.vehicle_state, |v| v.ft),
+            trunk_open: closure_open(&raw.vehicle_state, |v| v.rt),
+            tire_pressure_fl: raw.vehicle_state.as_ref().and_then(|v| v.tpms_pressure_fl),
+            tire_pressure_fr: raw.vehicle_state.as_ref().and_then(|v| v.tpms_pressure_fr),
+            tire_pressure_rl: raw.vehicle_state.as_ref().and_then(|v| v.tpms_pressure_rl),
+            tire_pressure_rr: raw.vehicle_state.as_ref().and_then(|v| v.tpms_pressure_rr),
+            tire_pressure_warning: raw
+                .vehicle_state
+                .as_ref()
+                .and_then(|v| v.tire_pressure_warning()),
+            tire_pressure_units: raw
+                .gui_settings
+                .as_ref()
+                .and_then(|g| g.gui_tirepressure_units.clone()),
+            software_update_status: software_update(&raw.vehicle_state)
+                .and_then(|update| update.status.as_deref())
+                .map(|status| status.trim().to_string()),
+            software_update_version: software_update(&raw.vehicle_state)
+                .and_then(|update| update.version.as_deref())
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+                .map(str::to_string),
+            software_update_download_percent: software_update(&raw.vehicle_state)
+                .and_then(|update| update.download_perc)
+                .and_then(|percent| u8::try_from(percent).ok()),
+            software_update_install_percent: software_update(&raw.vehicle_state)
+                .and_then(|update| update.install_perc)
+                .and_then(|percent| u8::try_from(percent).ok()),
             inside_temp: convert_temp_for_display(
                 raw.climate_state.as_ref().and_then(|c| c.inside_temp),
                 raw.gui_settings
@@ -418,6 +564,45 @@ impl VehicleDetails {
         self.supports_fan_only_cabin_overheat_protection = self
             .supports_fan_only_cabin_overheat_protection
             .or(previous.supports_fan_only_cabin_overheat_protection);
+    }
+
+    /// Names of the doors and trunks that are open. `None` if the car reported none of them.
+    pub fn open_closures(&self) -> Option<Vec<&'static str>> {
+        let closures = [
+            (self.driver_front_door_open, "driver door"),
+            (self.passenger_front_door_open, "passenger door"),
+            (self.driver_rear_door_open, "rear driver door"),
+            (self.passenger_rear_door_open, "rear passenger door"),
+            (self.frunk_open, "frunk"),
+            (self.trunk_open, "trunk"),
+        ];
+        if closures.iter().all(|(open, _)| open.is_none()) {
+            return None;
+        }
+        Some(
+            closures
+                .iter()
+                .filter(|(open, _)| *open == Some(true))
+                .map(|(_, name)| *name)
+                .collect(),
+        )
+    }
+
+    /// Tire pressures in bar: front left, front right, rear left, rear right.
+    pub fn tire_pressures(&self) -> Option<[f64; 4]> {
+        Some([
+            self.tire_pressure_fl?,
+            self.tire_pressure_fr?,
+            self.tire_pressure_rl?,
+            self.tire_pressure_rr?,
+        ])
+    }
+
+    /// Whether the car displays tire pressures in bar rather than psi.
+    pub fn tire_pressure_in_bar(&self) -> bool {
+        self.tire_pressure_units
+            .as_deref()
+            .is_some_and(|units| units.eq_ignore_ascii_case("bar"))
     }
 
     /// Heater level of `seat`, 0 (off) to 3. `None` if the car did not report that seat.
@@ -556,6 +741,17 @@ fn resolve_display_name(raw: &VehicleDataRaw) -> String {
 }
 
 /// A small non-negative number from the climate block, such as a heater level.
+fn closure_open(
+    state: &Option<VehicleStateRaw>,
+    field: impl Fn(&VehicleStateRaw) -> Option<i64>,
+) -> Option<bool> {
+    state.as_ref().and_then(field).map(|value| value != 0)
+}
+
+fn software_update(state: &Option<VehicleStateRaw>) -> Option<&SoftwareUpdateRaw> {
+    state.as_ref()?.software_update.as_ref()
+}
+
 fn climate_level(
     climate: &Option<ClimateStateRaw>,
     field: impl Fn(&ClimateStateRaw) -> Option<i32>,
@@ -833,6 +1029,55 @@ mod tests {
         assert_eq!(details.seat_heater_left, Some(2));
         assert_eq!(details.climate_keeper_mode.as_deref(), Some("dog"));
         assert_eq!(details.cabin_overheat_protection.as_deref(), Some("On"));
+    }
+
+    #[test]
+    fn parses_doors_tires_and_software_update() {
+        let json = r#"{
+            "vin": "5YJ3E1EA1JF000001",
+            "state": "online",
+            "vehicle_state": {
+                "df": 1, "dr": 0, "pf": 0, "pr": 0, "ft": 0, "rt": 1,
+                "tpms_pressure_fl": 2.85, "tpms_pressure_fr": 2.875,
+                "tpms_pressure_rl": 2.825, "tpms_pressure_rr": 2.875,
+                "tpms_soft_warning_fl": false, "tpms_hard_warning_rr": true,
+                "software_update": {
+                    "status": "available", "version": "2026.44.25.15",
+                    "download_perc": 100, "install_perc": 10
+                }
+            },
+            "gui_settings": { "gui_tirepressure_units": "Psi" }
+        }"#;
+        let raw: VehicleDataRaw = serde_json::from_str(json).unwrap();
+        let details = VehicleDetails::from_raw(raw);
+
+        assert_eq!(details.open_closures(), Some(vec!["driver door", "trunk"]));
+        assert_eq!(details.tire_pressures(), Some([2.85, 2.875, 2.825, 2.875]));
+        assert_eq!(details.tire_pressure_warning, Some(true));
+        assert!(!details.tire_pressure_in_bar());
+        assert_eq!(details.software_update_status.as_deref(), Some("available"));
+        assert_eq!(
+            details.software_update_version.as_deref(),
+            Some("2026.44.25.15")
+        );
+        assert_eq!(details.software_update_download_percent, Some(100));
+    }
+
+    #[test]
+    fn no_waiting_update_has_an_empty_status_and_no_version() {
+        let json = r#"{
+            "vin": "5YJ3E1EA1JF000001",
+            "state": "online",
+            "vehicle_state": { "software_update": { "status": "", "version": " " } }
+        }"#;
+        let raw: VehicleDataRaw = serde_json::from_str(json).unwrap();
+        let details = VehicleDetails::from_raw(raw);
+
+        assert_eq!(details.software_update_status.as_deref(), Some(""));
+        assert_eq!(details.software_update_version, None);
+        assert_eq!(details.open_closures(), None);
+        assert_eq!(details.tire_pressures(), None);
+        assert_eq!(details.tire_pressure_warning, None);
     }
 
     #[test]

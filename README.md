@@ -12,6 +12,7 @@ A terminal UI for managing your Tesla via the [Tesla Fleet API](https://develope
 - Charge limit setting (% SOC)
 - Charging current setting (amps), charge port open/close
 - Charger power, current and time to full in the details pane
+- Open doors and trunks, tire pressures and a waiting software update in the details pane
 - Window vent/close toggle
 - Sentry Mode on/off toggle
 - Start/stop charging (Alt+C; also listed in the `?` help palette)
