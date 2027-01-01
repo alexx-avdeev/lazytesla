@@ -55,6 +55,9 @@ pub struct VehicleDetails {
     pub sentry_mode: Option<bool>,
     pub odometer: Option<f64>,
     pub car_version: Option<String>,
+    /// Whether someone is in the car. `None` if the car did not report it.
+    #[serde(default)]
+    pub user_present: Option<bool>,
     /// Doors and trunks: `true` when open. `None` if the car did not report it.
     #[serde(default)]
     pub driver_front_door_open: Option<bool>,
@@ -220,6 +223,8 @@ pub struct VehicleStateRaw {
     pub rp_window: Option<u8>,
     #[serde(default)]
     pub sentry_mode: Option<bool>,
+    #[serde(default)]
+    pub is_user_present: Option<bool>,
     /// Doors and trunks: 0 closed, non-zero open. `df`/`dr` are the driver side front and
     /// rear, `pf`/`pr` the passenger side, `ft` the frunk and `rt` the trunk.
     #[serde(default)]
@@ -401,6 +406,7 @@ impl VehicleDetails {
                 .vehicle_state
                 .as_ref()
                 .and_then(|v| v.car_version.clone()),
+            user_present: raw.vehicle_state.as_ref().and_then(|v| v.is_user_present),
             driver_front_door_open: closure_open(&raw.vehicle_state, |v| v.df),
             driver_rear_door_open: closure_open(&raw.vehicle_state, |v| v.dr),
             passenger_front_door_open: closure_open(&raw.vehicle_state, |v| v.pf),
@@ -1037,6 +1043,7 @@ mod tests {
             "vin": "5YJ3E1EA1JF000001",
             "state": "online",
             "vehicle_state": {
+                "is_user_present": true,
                 "df": 1, "dr": 0, "pf": 0, "pr": 0, "ft": 0, "rt": 1,
                 "tpms_pressure_fl": 2.85, "tpms_pressure_fr": 2.875,
                 "tpms_pressure_rl": 2.825, "tpms_pressure_rr": 2.875,
@@ -1051,6 +1058,7 @@ mod tests {
         let raw: VehicleDataRaw = serde_json::from_str(json).unwrap();
         let details = VehicleDetails::from_raw(raw);
 
+        assert_eq!(details.user_present, Some(true));
         assert_eq!(details.open_closures(), Some(vec!["driver door", "trunk"]));
         assert_eq!(details.tire_pressures(), Some([2.85, 2.875, 2.825, 2.875]));
         assert_eq!(details.tire_pressure_warning, Some(true));
